@@ -1,7 +1,7 @@
 # CompetitorRadar 项目执行方案
 
 > 更新日期：2026-08-13
-> 状态：P0 部分完成，验证收尾中
+> 状态：P0 ✅、P1 ✅ 已完成；当前进度在 P2
 
 ---
 
@@ -54,26 +54,24 @@
 
 ## 4. 路线图
 
-### P0 — 收尾验证（下一步，预计 0.5 天内）
+### P0 — 收尾验证（✅ 已完成，commit `20ac45e`）
 
-1. 容器内运行完整测试套件，确认无回归
-2. E2E 验证监控持久化：
-   - `POST /api/v1/monitor` 建一个测试监控
-   - 重启 `fastapi-app` 容器
-   - `GET /api/v1/monitor` 确认任务恢复、`next_run` 正常
-   - 删除测试监控，确认库中记录同步删除
-3. 验证通过后提交 git（一个独立 commit）
+1. ✅ 容器内完整测试套件通过（47/47，后增至 49/49）
+2. ✅ E2E 验证监控持久化：建监控 → 重启 → 恢复（`Restored 1`）→ 清理
+3. ✅ 提交 git
+4. 顺带修复：collector 错误聚合 bug（失败竞品污染下游分析）、测试环境脱离真实数据库
 
-**验收标准**：测试全绿；监控任务重启后存活；git 历史清晰。
+**验收标准达成**：测试全绿；监控任务重启后存活；git 历史清晰。
 
-### P1 — 架构清理与一致性（1-2 天）
+### P1 — 架构清理与一致性（✅ 已完成）
 
-1. **Celery 取舍**（二选一，倾向 B）：
-   - A. 补全 `celery_tasks.py`，把监控触发的分析迁到 Celery，启动 worker
-   - B. 从 compose 删除 `celery-worker` 服务，删掉空壳模块，README 同步删掉相关描述
-   - 理由：单实例 + BackgroundTasks 当前够用，保留半成品只会误导
-2. **API 鉴权闭环**：`api_auth_key` 一旦设置，Web UI 会全面 401。要么 UI 支持携带 Key，要么明确 UI 路由白名单策略
-3. **README 与实现对齐**：模型名称示例（gpt-4o）、make 命令、架构图与实际配置核对一遍
+1. **Celery 补全**（已选：补全方案，commit `10768dd`）：
+   - `run_monitor_task` 在 worker 进程执行完整监控轮次，调度器只投递
+   - 历史快照以 DB 为唯一基线（跨进程无共享内存），修复首轮融资误报
+   - 监控默认模型改用配置的主模型（修掉硬编码 gpt-4o-mini 的 401）
+2. **API 鉴权闭环**（已选：UI 支持 API Key）：header 输入框 + localStorage，所有请求带 `X-API-Key`，PDF 改 blob 下载
+3. **README 对齐**：✅ 已同步 Celery worker、鉴权、监控机制说明
+4. 待办：`make test` 是本地命令但环境在容器内，测试要进容器跑（`docker compose exec fastapi-app pytest tests`）
 
 ### P2 — 可靠性增强（2-4 天）
 
