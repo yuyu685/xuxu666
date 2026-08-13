@@ -271,7 +271,7 @@ class CollectorAgent:
 
             client = V1FirecrawlApp(
                 api_key=settings.firecrawl_api_key,
-                base_url=settings.firecrawl_base_url,
+                api_url=settings.firecrawl_base_url,
             )
             result = client.scrape_url(url, formats=["screenshot"])
             screenshot_url = ""

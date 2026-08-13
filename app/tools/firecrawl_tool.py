@@ -36,7 +36,7 @@ def _get_firecrawl_client() -> V1FirecrawlApp:
     if _firecrawl_app is None:
         _firecrawl_app = V1FirecrawlApp(
             api_key=settings.firecrawl_api_key,
-            base_url=settings.firecrawl_base_url,
+            api_url=settings.firecrawl_base_url,
         )
     return _firecrawl_app
 
