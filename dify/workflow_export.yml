@@ -20,32 +20,17 @@ app:
   use_icon_as_answer_icon: false
 
 # ---------------------------------------------------------------------------
-# 对话变量
-# ---------------------------------------------------------------------------
-conversation_variables:
-  - id: cv_last_task_id
-    name: last_task_id
-    value_type: string
-    description: 最近一次分析任务的 ID，用于查询进度
-    value: ""
-  - id: cv_last_report_id
-    name: last_report_id
-    value_type: string
-    description: 最近一次生成的报告 ID
-    value: ""
-
-# ---------------------------------------------------------------------------
 # 工作流图
 # ---------------------------------------------------------------------------
 workflow:
   conversation_variables:
     - id: cv_last_task_id
       name: last_task_id
-      type: string
+      value_type: string
       value: ""
     - id: cv_last_report_id
       name: last_report_id
-      type: string
+      value_type: string
       value: ""
 
   # 运行时环境变量（从 Dify 环境变量注入）
