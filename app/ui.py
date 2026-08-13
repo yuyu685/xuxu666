@@ -126,6 +126,16 @@ UI_HTML = r"""<!DOCTYPE html>
     <ul class="report-list" id="alert-list"></ul>
   </div>
 
+  <div class="card" id="running-card" style="display:none">
+    <h2>&#9203; 进行中的任务</h2>
+    <div id="running-list"></div>
+  </div>
+
+  <div class="card" id="failed-card" style="display:none">
+    <h2>&#9888; 最近失败的任务</h2>
+    <ul class="report-list" id="failed-list"></ul>
+  </div>
+
   <div class="card" id="form-card">
     <h2>&#128200; 新建竞品分析</h2>
     <div class="form-row">
@@ -217,6 +227,16 @@ UI_HTML = r"""<!DOCTYPE html>
     return fetch(path, options);
   }
 
+  // ====== XSS 防护：所有外部数据进 innerHTML 前先转义 ======
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   // ====== Toast ======
   function toast(msg, type) {
     toastEl.textContent = msg;
@@ -262,7 +282,7 @@ UI_HTML = r"""<!DOCTYPE html>
           var d = new Date(item.created_at);
           var time = d.toLocaleString('zh-CN', {year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
           html += '<li class="report-item" data-id="' + item.id + '">' +
-            '<span class="title">' + item.title + '</span>' +
+            '<span class="title">' + escapeHtml(item.title) + '</span>' +
             '<span style="display:flex;align-items:center;gap:12px">' +
               '<span class="time">' + time + '</span>' +
               '<button class="btn btn-sm btn-del" data-id="' + item.id + '" style="background:#fef2f2;color:var(--red);padding:2px 10px">删除</button>' +
@@ -662,7 +682,7 @@ UI_HTML = r"""<!DOCTYPE html>
         if (logos.length > 0) {
           logoBar = '<div style="display:flex;gap:24px;align-items:center;padding:16px 0;border-bottom:1px solid var(--border);margin-bottom:24px;flex-wrap:wrap">';
           logos.forEach(function(l) {
-            logoBar += '<div style="text-align:center"><div style="width:48px;height:48px;border-radius:50%;background:var(--primary-light);display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:var(--primary);margin:0 auto 4px">' + l.name.charAt(0) + '</div><div style="font-size:12px;color:var(--text-muted)">' + l.name + '</div></div>';
+            logoBar += '<div style="text-align:center"><div style="width:48px;height:48px;border-radius:50%;background:var(--primary-light);display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:var(--primary);margin:0 auto 4px">' + escapeHtml(l.name.charAt(0)) + '</div><div style="font-size:12px;color:var(--text-muted)">' + escapeHtml(l.name) + '</div></div>';
           });
           logoBar += '</div>';
         }
@@ -747,7 +767,10 @@ UI_HTML = r"""<!DOCTYPE html>
   checkHealth();
   loadReports();
   loadAlerts();
+  loadRunningTasks();
+  loadFailedTasks();
   setInterval(checkHealth, 30000);
+  setInterval(loadRunningTasks, 5000);  // 恢复/跟踪进行中任务
 
   // 目录折叠：点击标题切换展开/收起（事件委托）
   reportContent.addEventListener('click', function(e) {
@@ -777,11 +800,66 @@ UI_HTML = r"""<!DOCTYPE html>
           var color = sevColor[a.severity] || 'var(--text-muted)';
           var time = new Date(a.created_at).toLocaleString('zh-CN', {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
           html += '<li class="report-item" style="cursor:default">' +
-            '<span class="title" style="color:' + color + '">' + emoji + ' ' + a.competitor_name + ' — ' + a.detail + '</span>' +
+            '<span class="title" style="color:' + color + '">' + emoji + ' ' + escapeHtml(a.competitor_name) + ' — ' + escapeHtml(a.detail) + '</span>' +
             '<span class="time">' + time + '</span>' +
             '</li>';
         });
         $('alert-list').innerHTML = html;
+      })
+      .catch(function() {});
+  }
+
+  // ====== 进行中的任务（刷新页面后恢复进度） ======
+  var hadRunning = false;
+  function loadRunningTasks() {
+    apiFetch(API + '/api/v1/analyze/tasks?status=running&limit=5')
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        var items = (d.items || []).filter(function(t) { return t.status === 'running'; });
+        var card = $('running-card');
+        var list = $('running-list');
+        if (items.length === 0) {
+          if (hadRunning) { loadReports(); }  // 任务跑完，刷新报告列表
+          hadRunning = false;
+          card.style.display = 'none';
+          return;
+        }
+        hadRunning = true;
+        card.style.display = '';
+        var html = items.map(function(t) {
+          var pct = Math.round(t.progress || 0);
+          var names = (t.competitors || []).join('、') || '未知竞品';
+          return '<div style="margin-bottom:14px">' +
+            '<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--text-muted)">' +
+              '<span>' + escapeHtml(names) + '</span>' +
+              '<span>' + escapeHtml(t.stage_message || (pct + '%')) + '</span>' +
+            '</div>' +
+            '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>' +
+          '</div>';
+        }).join('');
+        list.innerHTML = html;
+      })
+      .catch(function() {});
+  }
+
+  // ====== 最近失败的任务（含错误原因） ======
+  function loadFailedTasks() {
+    apiFetch(API + '/api/v1/analyze/tasks?status=failed&limit=5')
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        var items = d.items || [];
+        var card = $('failed-card');
+        if (items.length === 0) { card.style.display = 'none'; return; }
+        card.style.display = '';
+        var html = items.map(function(t) {
+          var names = (t.competitors || []).join('、') || '未知竞品';
+          var err = t.error_message || '未知错误';
+          return '<li class="report-item" style="cursor:default" title="' + escapeHtml(err) + '">' +
+            '<span class="title" style="color:var(--red)">' + escapeHtml(names) + '</span>' +
+            '<span class="time">' + escapeHtml(err.length > 60 ? err.slice(0, 60) + '…' : err) + '</span>' +
+          '</li>';
+        }).join('');
+        $('failed-list').innerHTML = html;
       })
       .catch(function() {});
   }

@@ -86,6 +86,47 @@ class TestAnalyzeEndpoint:
         assert response.status_code == 404
 
 
+class TestTasksEndpoint:
+    """GET /api/v1/analyze/tasks 任务列表。"""
+
+    def _make_task(self, status="failed", error=None):
+        from app.models.analysis_task import AnalysisTask, TaskStatus
+        import uuid
+
+        return AnalysisTask(
+            id=uuid.uuid4(),
+            status=TaskStatus(status),
+            focus="测试",
+            model_name="deepseek-v4-flash",
+            competitors=[{"name": "Notion"}],
+            progress=50.0,
+            error_message=error,
+        )
+
+    @pytest.mark.asyncio
+    async def test_list_tasks(self, async_client, db_override):
+        """列出任务，返回状态与错误信息。"""
+        task = self._make_task(status="failed", error="采集超时")
+        result_mock = MagicMock()
+        result_mock.scalars.return_value.all.return_value = [task]
+        db_override.execute.return_value = result_mock
+
+        response = await async_client.get("/api/v1/analyze/tasks?status=failed")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["count"] == 1
+        item = data["items"][0]
+        assert item["status"] == "failed"
+        assert item["error_message"] == "采集超时"
+        assert item["competitors"] == ["Notion"]
+
+    @pytest.mark.asyncio
+    async def test_list_tasks_invalid_status(self, async_client):
+        """非法状态返回 400。"""
+        response = await async_client.get("/api/v1/analyze/tasks?status=weird")
+        assert response.status_code == 400
+
+
 class TestMonitorEndpoint:
     """POST/GET/DELETE /api/v1/monitor。"""
 

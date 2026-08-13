@@ -341,12 +341,19 @@ class CompetitorAnalysisOrchestrator:
                 product_images=product_images or None,
             )
 
+            # 本地化图片：下载远程截图到本地，避免 Firecrawl 签名 URL 过期失效
+            from app.services.image_service import localize_report_images
+
+            report_id = str(uuid4())
+            markdown = await localize_report_images(markdown, report_id)
+
             # 持久化报告到数据库
             report_id = await self._save_report(
                 task_id=state.get("task_id", ""),
                 title=title,
                 content=markdown,
                 structured_data=analysis_dict,
+                report_id=report_id,
             )
 
             return {
@@ -433,6 +440,7 @@ class CompetitorAnalysisOrchestrator:
         title: str,
         content: str,
         structured_data: dict[str, Any],
+        report_id: str | None = None,
     ) -> str:
         """保存报告到 PostgreSQL。
 
@@ -441,6 +449,7 @@ class CompetitorAnalysisOrchestrator:
             title: 报告标题。
             content: Markdown 报告内容。
             structured_data: 结构化分析数据。
+            report_id: 可选，外部传入的报告 ID（图片本地化需要提前确定）。
 
         Returns:
             str: 保存后的报告 ID。
@@ -452,7 +461,7 @@ class CompetitorAnalysisOrchestrator:
             from app.models.report import Report
             from sqlalchemy.exc import IntegrityError
 
-            report_id = str(uuid4())
+            report_id = report_id or str(uuid4())
             async with async_session_factory() as session:
                 report = Report(
                     id=UUID(report_id),

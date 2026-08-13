@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import get_db
 from app.models.report import Report
 from app.schemas.response import ReportDetailResponse, ReportListItem, ReportListResponse
@@ -218,3 +219,30 @@ async def download_report_pdf(
     except Exception as exc:
         logger.error("PDF generation failed for %s: %s", report_id, exc)
         raise HTTPException(status_code=503, detail=f"PDF 生成失败: {exc}")
+
+
+@router.get("/reports/{report_id}/images/{filename}")
+async def serve_report_image(report_id: str, filename: str) -> FileResponse:
+    """提供报告本地化图片（图片下载自远程后存于本地 reports_data 卷）。
+
+    Args:
+        report_id: 报告 UUID。
+        filename: 图片文件名。
+
+    Returns:
+        FileResponse: 图片文件。
+
+    Raises:
+        HTTPException 404: 图片不存在或路径非法。
+    """
+    from pathlib import Path
+
+    # 路径穿越防护：只允许单层文件名
+    if not filename or filename in (".", "..") or "/" in filename or "\\" in filename:
+        raise HTTPException(status_code=404, detail="图片不存在")
+
+    image_path = Path(settings.reports_dir) / "images" / report_id / filename
+    if not image_path.is_file():
+        raise HTTPException(status_code=404, detail="图片不存在")
+
+    return FileResponse(image_path)

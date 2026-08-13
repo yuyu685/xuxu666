@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 
+from app.config import settings
 from app.prompts.report_prompt import REPORT_MARKDOWN_TEMPLATE, REPORT_SYSTEM_PROMPT, REPORT_TASK_TEMPLATE
 from app.schemas.response import (
     ActionItem,
@@ -29,8 +31,8 @@ from app.schemas.response import (
 
 logger = logging.getLogger(__name__)
 
-# 报告输出目录
-REPORTS_DIR = Path(__file__).resolve().parent.parent.parent / "reports"
+# 报告输出目录（容器内为 /app/reports，reports_data 数据卷）
+REPORTS_DIR = Path(settings.reports_dir)
 
 
 def _build_image_markdown(product_images: dict[str, list[str]]) -> str:
@@ -208,9 +210,17 @@ class ReportAgent:
         fname = filename or f"report_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
         pdf_path = REPORTS_DIR / f"{fname}.pdf"
 
+        # 本地图片接口路径 → 相对文件路径（weasyprint 无法访问 HTTP 接口，
+        # 通过 base_url=REPORTS_DIR 从文件系统加载）
+        markdown_for_pdf = re.sub(
+            r"/api/v1/reports/([0-9a-f-]+)/images/([\w.\-]+)",
+            r"images/\1/\2",
+            markdown_content,
+        )
+
         # Markdown → HTML
         html_content = md_lib.markdown(
-            markdown_content,
+            markdown_for_pdf,
             extensions=["tables", "toc", "fenced_code", "codehilite"],
         )
 
@@ -238,7 +248,7 @@ class ReportAgent:
         </html>
         """
 
-        HTML(string=styled_html).write_pdf(str(pdf_path))
+        HTML(string=styled_html, base_url=str(REPORTS_DIR)).write_pdf(str(pdf_path))
         logger.info("PDF exported: %s", pdf_path)
         return str(pdf_path)
 

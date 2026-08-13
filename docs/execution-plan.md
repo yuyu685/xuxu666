@@ -73,12 +73,12 @@
 3. **README 对齐**：✅ 已同步 Celery worker、鉴权、监控机制说明
 4. 待办：`make test` 是本地命令但环境在容器内，测试要进容器跑（`docker compose exec fastapi-app pytest tests`）
 
-### P2 — 可靠性增强（2-4 天）
+### P2 — 可靠性增强（进行中）
 
-1. **报告图片本地化**：Firecrawl 截图 URL 带签名过期时间（约 2 周），过期后报告图片全挂。采集阶段下载图片到本地存储（已有 `reports_data` 卷），报告引用本地路径
-2. **任务可观测性**：任务列表接口（含 failed 任务与错误原因）、失败告警；UI 展示进行中任务，解决"刷新页面丢失进度"问题
-3. **通知渠道实测**：配置飞书/钉钉 Webhook，跑通一次真实告警
-4. **PDF 导出质量**：中文渲染验证（weasyprint 已装依赖）、报告内临时 URL 在导出前替换
+1. ✅ **报告图片本地化**（commit 待定）：`image_service` 在报告生成时下载远程截图到本地（`reports_data` 卷），重写为 `/api/v1/reports/{id}/images/...`；新增图片服务接口（含路径穿越防护）；E2E 已验证（Firecrawl 签名截图 → 本地 PNG/SVG，0 远程残留）
+2. ✅ **任务可观测性**：新增 `GET /api/v1/analyze/tasks`（状态过滤 + 错误信息）；UI 刷新后恢复进行中任务（5s 轮询）、展示最近失败任务；顺带完成 ui-review 第一批 XSS 转义
+3. ⏳ **通知渠道实测**：待用户提供飞书/钉钉 Webhook URL 后跑通一次真实告警
+4. ✅ **PDF 导出质量**：导出前把本地图片 URL 解析为文件路径（weasyprint base_url），PDF 已确认嵌入图片（199KB，含 /Image 对象）
 
 ### P3 — 体验与扩展（按需）
 

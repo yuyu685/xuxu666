@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -68,6 +68,83 @@ async def trigger_analysis(
     )
 
     return AnalyzeResponse(task_id=task_id, status="pending")
+
+
+@router.get("/analyze/tasks")
+async def list_analysis_tasks(
+    status: str | None = Query(default=None, description="按状态过滤: pending / running / completed / failed"),
+    limit: int = Query(default=20, ge=1, le=100, description="返回数量上限"),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """列出分析任务（按创建时间倒序）。
+
+    供 UI 在页面刷新后恢复进行中的任务、展示失败任务及错误原因。
+    注意：此路由必须在 /analyze/{task_id} 之前注册，避免 task_id 参数把 "tasks" 当作 UUID。
+
+    Args:
+        status: 可选，按任务状态过滤。
+        limit: 返回数量上限。
+        db: 数据库会话。
+
+    Returns:
+        dict: {"items": [...], "count": N}
+
+    Raises:
+        HTTPException 400: 状态值非法。
+    """
+    from sqlalchemy import select as sql_select
+
+    valid_statuses = ("pending", "running", "completed", "failed")
+    if status is not None and status not in valid_statuses:
+        raise HTTPException(
+            status_code=400,
+            detail=f"无效的状态: {status}（可选: {', '.join(valid_statuses)}）",
+        )
+
+    stmt = (
+        sql_select(AnalysisTask)
+        .order_by(AnalysisTask.created_at.desc())
+        .limit(limit)
+    )
+    if status:
+        stmt = (
+            sql_select(AnalysisTask)
+            .where(AnalysisTask.status == status)
+            .order_by(AnalysisTask.created_at.desc())
+            .limit(limit)
+        )
+
+    result = await db.execute(stmt)
+    tasks = result.scalars().all()
+
+    # 批量查询已完成任务的报告 ID（避免 N+1）
+    report_ids: dict[str, str] = {}
+    completed_ids = [t.id for t in tasks if t.status == TaskStatus.COMPLETED]
+    if completed_ids:
+        from app.models.report import Report
+
+        rpt_result = await db.execute(
+            sql_select(Report).where(Report.task_id.in_(completed_ids))
+        )
+        for rpt in rpt_result.scalars():
+            report_ids[str(rpt.task_id)] = str(rpt.id)
+
+    items = []
+    for t in tasks:
+        status_value = t.status.value if hasattr(t.status, "value") else str(t.status)
+        items.append({
+            "id": str(t.id),
+            "status": status_value,
+            "progress": t.progress,
+            "stage_message": t.stage_message or "",
+            "model_name": t.model_name,
+            "competitors": [c.get("name", "") for c in (t.competitors or [])],
+            "error_message": t.error_message,
+            "report_id": report_ids.get(str(t.id)),
+            "created_at": t.created_at.isoformat() if t.created_at else None,
+        })
+
+    return {"items": items, "count": len(items)}
 
 
 @router.get("/analyze/{task_id}", response_model=TaskStatusResponse)

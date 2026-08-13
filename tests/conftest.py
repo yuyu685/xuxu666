@@ -88,10 +88,11 @@ def app():
 
 @pytest.fixture
 async def async_client(app) -> AsyncGenerator[AsyncClient, None]:
-    """创建异步 HTTP 测试客户端。"""
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client
+    """创建异步 HTTP 测试客户端（测试环境关闭 API 鉴权，专注逻辑）。"""
+    with patch("app.config.settings.api_auth_key", ""):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
 
 
 @pytest.fixture
