@@ -3,6 +3,8 @@
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 
+from app.config import settings
+
 router = APIRouter()
 
 UI_HTML = r"""<!DOCTYPE html>
@@ -101,14 +103,8 @@ UI_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <div class="container" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+  <div class="container">
     <h1>&#128269; CompetitorRadar <span>Beta</span></h1>
-    <div style="display:flex;align-items:center;gap:8px">
-      <label for="api-key" style="font-size:13px;color:var(--text-muted)">API Key</label>
-      <input type="password" id="api-key" placeholder="可选（配置 api_auth_key 后必填）"
-             style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;font-size:13px;width:220px"
-             autocomplete="off">
-    </div>
   </div>
 </header>
 
@@ -209,6 +205,19 @@ UI_HTML = r"""<!DOCTYPE html>
       </div>
       <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
       <div class="progress-text" id="result-link"></div>
+    </div>
+  </div>
+
+  <div class="card" id="apikey-card" style="padding:14px 24px">
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <label for="api-key" style="font-size:14px;font-weight:600;white-space:nowrap">&#128273; API Key</label>
+      <input type="password" id="api-key" placeholder="填入 API Key 后报告等数据才能加载"
+             style="flex:1;min-width:220px;padding:10px 12px;border:1px solid var(--border);border-radius:6px;font-size:14px"
+             autocomplete="off">
+    </div>
+    <div class="hint" style="margin-top:6px">
+      API Key 即项目 <code>.env</code> 中 <code>API_AUTH_KEY</code> 的值，通常已自动填入。
+      未配置鉴权（API_AUTH_KEY 为空）时无需填写；Key 仅保存在本浏览器，不会上传。
     </div>
   </div>
 
@@ -349,7 +358,7 @@ UI_HTML = r"""<!DOCTYPE html>
         });
       })
       .catch(function() {
-        reportList.innerHTML = '<li style="color:var(--red)">加载失败，请刷新页面</li>';
+        reportList.innerHTML = '<li style="color:var(--red)">加载失败：若提示 401，请确认「API Key」已填写（通常自动填入）</li>';
       });
   }
 
@@ -821,7 +830,8 @@ UI_HTML = r"""<!DOCTYPE html>
 
   // ====== API Key 恢复与保存 ======
   var apiKeyInput = $('api-key');
-  apiKeyInput.value = localStorage.getItem('cr_api_key') || '';
+  // 优先用浏览器保存的 Key；否则用后端自动填入的（来源：.env 的 API_AUTH_KEY）
+  apiKeyInput.value = localStorage.getItem('cr_api_key') || '__SERVER_API_KEY__';
   apiKeyInput.addEventListener('input', function() {
     localStorage.setItem('cr_api_key', this.value.trim());
   });
@@ -1058,5 +1068,9 @@ UI_HTML = r"""<!DOCTYPE html>
 
 @router.get("/", response_class=HTMLResponse)
 async def home():
-    """CompetitorRadar 主页。"""
-    return HTMLResponse(content=UI_HTML)
+    """CompetitorRadar 主页。
+
+    把 API Key 占位符替换为 .env 配置的 API_AUTH_KEY（自动填入，省去手动查找）。
+    """
+    html = UI_HTML.replace("__SERVER_API_KEY__", settings.api_auth_key)
+    return HTMLResponse(content=html)
