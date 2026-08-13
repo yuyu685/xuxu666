@@ -147,8 +147,14 @@ LLM_FALLBACK_MODEL=deepseek-chat
 API_AUTH_KEY=your-secret-key   # 留空则关闭鉴权
 ```
 
-设置 `API_AUTH_KEY` 后，除 `/health`、`/docs`、首页外的所有接口都需要 `X-API-Key` 请求头。
-Web UI 顶部已提供 API Key 输入框（保存在浏览器 localStorage），填一次即可正常使用。
+设置 `API_AUTH_KEY` 后，除 `/health`、`/docs`、首页外的所有接口都需要鉴权，**两种鉴权方式**：
+
+1. **Web UI（页面使用者）**：无需任何操作。后端在首页设置 `HttpOnly` 会话 Cookie，页面请求自动携带，Key 不暴露在页面中。
+2. **外部调用（脚本 / curl / 集成）**：从 `.env` 的 `API_AUTH_KEY` 获取 Key，放在请求头：
+
+```bash
+curl -H "X-API-Key: <API_AUTH_KEY 的值>" http://localhost:8000/api/v1/reports
+```
 
 ### 定时监控 Cron 表达式
 
