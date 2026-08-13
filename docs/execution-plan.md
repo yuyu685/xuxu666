@@ -77,7 +77,7 @@
 
 1. ✅ **报告图片本地化**（commit 待定）：`image_service` 在报告生成时下载远程截图到本地（`reports_data` 卷），重写为 `/api/v1/reports/{id}/images/...`；新增图片服务接口（含路径穿越防护）；E2E 已验证（Firecrawl 签名截图 → 本地 PNG/SVG，0 远程残留）
 2. ✅ **任务可观测性**：新增 `GET /api/v1/analyze/tasks`（状态过滤 + 错误信息）；UI 刷新后恢复进行中任务（5s 轮询）、展示最近失败任务；顺带完成 ui-review 第一批 XSS 转义
-3. ⏳ **通知渠道实测**：待用户提供飞书/钉钉 Webhook URL 后跑通一次真实告警
+3. ✅ **通知渠道实测**：飞书自定义机器人 Webhook 已配置（关键词"竞品"）。验证：curl 直连 `StatusCode:0` + 应用代码路径投递 `HTTP 200`（交互卡片），`FEISHU_WEBHOOK_URL` 已写入 .env（gitignored）
 4. ✅ **PDF 导出质量**：导出前把本地图片 URL 解析为文件路径（weasyprint base_url），PDF 已确认嵌入图片（199KB，含 /Image 对象）
 
 ### P3 — 体验与扩展（按需）
