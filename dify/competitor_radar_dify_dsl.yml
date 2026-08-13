@@ -15,6 +15,11 @@ workflow:
       value_type: string
       description: "CompetitorRadar API地址"
       value: "http://competitor-radar-api:8000"
+    - id: api_key
+      name: API_KEY
+      value_type: string
+      description: "CompetitorRadar 的 X-API-Key（对应 .env 的 API_AUTH_KEY），导入后填入"
+      value: ""
 
   features:
     file_upload:
@@ -55,7 +60,7 @@ workflow:
                 从用户输入中提取竞品名称，输出JSON格式结果。
 
                 ```json
-                {"competitors":[{"name":"竞品1","url":""},{"name":"竞品2","url":""}],"focus":"全?位分析","model":"deepseek-v4-flash"}
+                {"competitors":[{"name":"竞品1","url":""},{"name":"竞品2","url":""}],"focus":"全方位分析","model":"deepseek-v4-flash"}
                 ```
 
                 规则：提取所有提到的产品名作为竞品；URL字段留空；focus默认为"全方位分析"；只输出JSON，不要解释。
@@ -94,7 +99,7 @@ workflow:
                 except:
                     return {
                         "competitors": "[]",
-                        "focus": "全?位分析",
+                        "focus": "全方位分析",
                         "model": "deepseek-v4-flash",
                         "count": 0,
                     }
@@ -118,7 +123,7 @@ workflow:
           method: post
           url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/analyze"
           authorization: {type: no-auth}
-          headers: "Content-Type: application/json"
+          headers: "Content-Type: application/json\nX-API-Key: {{#env.API_KEY#}}"
           body:
             type: json
             data: |

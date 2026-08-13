@@ -53,13 +53,18 @@ workflow:
     - id: fastapi_base_url
       name: FASTAPI_BASE_URL
       value_type: string
-      description: CompetitorRadar FastAPI 服务地址（Docker 内: http://competitor-radar-api:8000）
-      value: http://host.docker.internal:8000
+      description: CompetitorRadar FastAPI 服务地址（Docker 网络内用容器名 competitor-radar-api）
+      value: http://competitor-radar-api:8000
     - id: fastapi_timeout
       name: FASTAPI_TIMEOUT
       value_type: number
       value: 300
       description: FastAPI 请求超时时间（秒）
+    - id: api_key
+      name: API_KEY
+      value_type: string
+      description: CompetitorRadar 的 X-API-Key（对应 .env 的 API_AUTH_KEY），导入后必须在 Dify 环境变量中填入
+      value: ""
 
   # 节点定义
   graph:
@@ -167,7 +172,7 @@ workflow:
                 {
                   "competitors": [{"name": "竞品名", "url": "URL"}],
                   "focus": "分析重点，默认'全方位分析'",
-                  "model": "gpt-4o",
+                  "model": "deepseek-v4-flash",
                   "need_url_confirmation": false,
                   "missing_info": "如有缺失信息，在此说明"
                 }
@@ -184,7 +189,7 @@ workflow:
                     name: { type: string }
                     url: { type: string }
               focus: { type: string }
-              model: { type: string, enum: [gpt-4o, deepseek-chat, qwen-max] }
+              model: { type: string, enum: [gpt-4o, gpt-4o-mini, deepseek-chat, deepseek-v4-flash, qwen-max, qwen-plus, qwen3.8-max] }
               need_url_confirmation: { type: boolean }
               missing_info: { type: string }
             required: [competitors, focus]
@@ -236,7 +241,7 @@ workflow:
           url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/analyze"
           authorization:
             type: no-auth
-          headers: "Content-Type: application/json"
+          headers: "Content-Type: application/json\nX-API-Key: {{#env.API_KEY#}}"
           body:
             type: json
             data: |
@@ -325,6 +330,7 @@ workflow:
           url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/analyze/{{#conversation_variables.cv_last_task_id#}}"
           authorization:
             type: no-auth
+          headers: "X-API-Key: {{#env.API_KEY#}}"
           timeout:
             connect: 5
             read: 15
@@ -384,6 +390,7 @@ workflow:
           url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/reports/{{#conversation_variables.cv_last_report_id#}}"
           authorization:
             type: no-auth
+          headers: "X-API-Key: {{#env.API_KEY#}}"
           timeout:
             connect: 5
             read: 30

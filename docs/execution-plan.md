@@ -83,7 +83,11 @@
 ### P3 — 体验与扩展（进行中）
 
 1. ✅ **Web UI 改进**：监控管理界面（创建/列表/删除，commit `b0ac275`）、XSS 修复（P2 完成）；剩余表单交互优化见 `docs/ui-review.md`
-2. ⏳ **Dify 对话流实测与调优**
+2. ✅ **Dify 对话流实测与调优**（commit 待定）：
+   - 实测结论：Dify 容器 → competitor-radar-api 连通性 OK（HTTP 200）；工作流逻辑合理（意图识别→参数提取→HTTP 调 analyze→进度/报告查询）
+   - **已修**：① 三个 HTTP 节点加 `X-API-Key: {{#env.API_KEY#}}` 头 + 新增 API_KEY 环境变量（此前 no-auth，启用 API_AUTH_KEY 后必然 401）；② 默认 base URL 从 `host.docker.internal:8000` 改 `competitor-radar-api:8000`；③ 参数提取默认模型 `gpt-4o` → `deepseek-v4-flash`（避免 OpenAI 占位 key）；④ 清理简单版 DSL 的两处乱码（`全?位分析`）
+   - **遗留**：a) workflow_export.yml 的 edges 不完整（check_status/get_report/list_reports 节点已定义未接线，注释写"只处理 analyze"但 check_status 也没接）；b) 两个 DSL 文件重复（同一 app 两个版本，建议保留一个）；c) Dify 侧 LLM 节点用 openai/gpt-4o-mini，需在 Dify 控制台配置可用模型；d) 是否已导入 Dify 未知（控制台需登录态）
+   - **需用户在 Dify UI 完成**：导入 DSL → 环境变量填 API_KEY → 配置模型 → 跑一次对话验证
 3. ✅ **知识库利用率评估**（2026-08-13 抽查）：
    - RAG 链路通（analyzer 检索 + 注入 prompt），但**实际价值有限**：仅 3 条种子行业报告（2024 SaaS/AI 泛数据）；抽查格力空调报告 0 处行业背景引用——LLM 对无关背景会忽略，"注入"接近仪式
    - **检索缺陷**：① 3 个查询无去重，返回同一 3 篇报告（声称"9 snippets"实为 3 篇×3 遍，浪费 token）；② `score_threshold=0.0` 无相关性门槛；③ `competitor_profile`（占库 84%，32 条）只在 industry_report 为空时才检索，而种子报告总会命中 → 竞品档案只写不读
