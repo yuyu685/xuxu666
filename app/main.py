@@ -116,10 +116,13 @@ app.add_middleware(
 # ---------------------------------------------------------------------------
 @app.middleware("http")
 async def api_key_middleware(request, call_next):
-    """检查 X-API-Key 请求头。
+    """API 鉴权：接受 X-API-Key 请求头或 cr_session 会话 Cookie。
 
     - settings.api_auth_key 为空时（开发环境），放行所有请求。
-    - 设置后，/health 和 /docs 等公开路径免校验，其余需要 X-API-Key。
+    - 设置后，/health 和 /docs 等公开路径免校验；
+      其余路径需携带正确 Key（Header 或 Cookie 二选一）。
+    - Web UI 由后端设置 HttpOnly 的 cr_session Cookie（页面不暴露 Key），
+      同源请求自动携带，浏览器无需知道 Key。
     """
     from fastapi.responses import JSONResponse
 
@@ -133,7 +136,8 @@ async def api_key_middleware(request, call_next):
         return await call_next(request)
 
     api_key = request.headers.get("X-API-Key", "")
-    if api_key != settings.api_auth_key:
+    session_key = request.cookies.get("cr_session", "")
+    if api_key != settings.api_auth_key and session_key != settings.api_auth_key:
         return JSONResponse(
             status_code=401,
             content={"detail": "无效的 API Key，请在 X-API-Key 请求头中提供正确的 Key"},

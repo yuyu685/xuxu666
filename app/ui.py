@@ -208,19 +208,6 @@ UI_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
-  <div class="card" id="apikey-card" style="padding:14px 24px">
-    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-      <label for="api-key" style="font-size:14px;font-weight:600;white-space:nowrap">&#128273; API Key</label>
-      <input type="password" id="api-key" placeholder="填入 API Key 后报告等数据才能加载"
-             style="flex:1;min-width:220px;padding:10px 12px;border:1px solid var(--border);border-radius:6px;font-size:14px"
-             autocomplete="off">
-    </div>
-    <div class="hint" style="margin-top:6px">
-      API Key 即项目 <code>.env</code> 中 <code>API_AUTH_KEY</code> 的值，通常已自动填入。
-      未配置鉴权（API_AUTH_KEY 为空）时无需填写；Key 仅保存在本浏览器，不会上传。
-    </div>
-  </div>
-
   <div class="card" id="reports-card">
     <h2 style="display:flex;align-items:center;justify-content:space-between">&#128196; 历史报告
       <button type="button" class="btn btn-sm" id="btn-refresh-reports" style="background:var(--primary-light);color:var(--primary)">&#10227; 刷新</button>
@@ -264,19 +251,11 @@ UI_HTML = r"""<!DOCTYPE html>
   var INTERVAL = null;
   var currentReportId = null;
 
-  // ====== API 封装：统一携带 X-API-Key ======
-  // 优先读输入框当前值（含后端自动填入的），其次读浏览器保存的 Key
-  function getApiKey() {
-    var input = document.getElementById('api-key');
-    var fromInput = input ? input.value.trim() : '';
-    return fromInput || localStorage.getItem('cr_api_key') || '';
-  }
-
+  // ====== API 封装 ======
+  // 鉴权通过后端设置的 HttpOnly 会话 Cookie（cr_session）自动携带，浏览器无需也不可见 Key
   function apiFetch(path, options) {
     options = options || {};
     options.headers = options.headers || {};
-    // 可能为空字符串；后端未配置 api_auth_key 时忽略该头
-    options.headers['X-API-Key'] = getApiKey();
     if (options.body && !options.headers['Content-Type']) {
       options.headers['Content-Type'] = 'application/json';
     }
@@ -835,14 +814,6 @@ UI_HTML = r"""<!DOCTYPE html>
       });
   }
 
-  // ====== API Key 恢复与保存 ======
-  var apiKeyInput = $('api-key');
-  // 优先用浏览器保存的 Key；否则用后端自动填入的（来源：.env 的 API_AUTH_KEY）
-  apiKeyInput.value = localStorage.getItem('cr_api_key') || '__SERVER_API_KEY__';
-  apiKeyInput.addEventListener('input', function() {
-    localStorage.setItem('cr_api_key', this.value.trim());
-  });
-
   // ====== Init ======
   btnStart.addEventListener('click', startAnalysis);
   btnBack.addEventListener('click', closeReport);
@@ -1077,7 +1048,16 @@ UI_HTML = r"""<!DOCTYPE html>
 async def home():
     """CompetitorRadar 主页。
 
-    把 API Key 占位符替换为 .env 配置的 API_AUTH_KEY（自动填入，省去手动查找）。
+    设置 HttpOnly 会话 Cookie（值为 API_AUTH_KEY），供页面同源请求自动携带鉴权。
+    Key 不暴露在 HTML/JS 中，浏览器无需也不可见。
     """
-    html = UI_HTML.replace("__SERVER_API_KEY__", settings.api_auth_key)
-    return HTMLResponse(content=html)
+    response = HTMLResponse(content=UI_HTML)
+    if settings.api_auth_key:
+        response.set_cookie(
+            key="cr_session",
+            value=settings.api_auth_key,
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+    return response
