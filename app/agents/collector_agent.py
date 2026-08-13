@@ -136,10 +136,23 @@ class CollectorAgent:
             len(collected),
             len(errors),
         )
+
+        # 数据质量评估：供下游明确知道哪些维度数据不足
+        from app.services.data_quality import assess_collection_quality
+
+        data_quality = assess_collection_quality(collected)
+        if data_quality.get("insufficient"):
+            logger.warning(
+                "Data quality insufficient for: %s (overall=%s%%)",
+                data_quality["insufficient"],
+                data_quality.get("overall"),
+            )
+
         return {
             "collected_data": collected,
             "errors": errors,
             "data_sources": list(set(all_sources)),
+            "data_quality": data_quality,
         }
 
     async def _collect_one(

@@ -75,7 +75,24 @@ def _disabled_hint() -> str:
 
 
 def _firecrawl_available() -> bool:
-    return settings.firecrawl_enabled
+    """Firecrawl 是否可用（配置启用 + 熔断器未打开）。"""
+    from app.services.circuit_breaker import firecrawl_breaker
+
+    return settings.firecrawl_enabled and firecrawl_breaker.allow()
+
+
+def _html_to_text(html: str) -> str:
+    """粗略的 HTML → 文本提取（本地直抓兜底用，无 bs4 依赖）。"""
+    import re
+
+    # 去掉 script/style 内容
+    html = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
+    # 去掉标签
+    text = re.sub(r"<[^>]+>", " ", html)
+    # 常见换行标签转换行
+    text = re.sub(r"\s+", " ", text)
+    # 去首尾空白
+    return text.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -275,6 +292,8 @@ def create_web_fetch_tool() -> Any:
             str: 页面正文（markdown），失败时返回错误说明。
         """
         # ---- 1. 主源：Firecrawl ----
+        from app.services.circuit_breaker import firecrawl_breaker, tavily_breaker
+
         if _firecrawl_available():
             try:
                 result = _get_firecrawl_client().scrape_url(url, formats=["markdown"])
@@ -287,33 +306,56 @@ def create_web_fetch_tool() -> Any:
                 if not content and not isinstance(result, str):
                     content = str(result)
                 if content and content.strip():
+                    firecrawl_breaker.record_success()
                     logger.info("Web fetch via Firecrawl: %s", url)
                     return str({"url": url, "content": content[:12000]})
                 logger.warning("Firecrawl returned empty for %s, falling back to Tavily", url)
             except Exception as exc:
+                firecrawl_breaker.record_failure()
                 logger.warning("Firecrawl fetch failed for %s (%s), falling back to Tavily", url, exc)
 
         # ---- 2. 备用源：Tavily extract ----
-        try:
-            from tavily import TavilyClient
+        if tavily_breaker.allow():
+            try:
+                from tavily import TavilyClient
 
-            client = TavilyClient(api_key=settings.tavily_api_key)
-            response = client.extract(
-                urls=[url],
-                format="markdown",
-                extract_depth="basic",
-                timeout=30,
+                client = TavilyClient(api_key=settings.tavily_api_key)
+                response = client.extract(
+                    urls=[url],
+                    format="markdown",
+                    extract_depth="basic",
+                    timeout=30,
+                )
+                results = response.get("results", [])
+                if results:
+                    content = results[0].get("raw_content", "") or ""
+                    if content.strip():
+                        tavily_breaker.record_success()
+                        logger.info("Web fetch via Tavily fallback: %s", url)
+                        return str({"url": url, "content": content[:12000], "source": "tavily_fallback"})
+            except Exception as exc:
+                tavily_breaker.record_failure()
+                logger.warning("Tavily fallback failed for %s: %s", url, exc)
+
+        # ---- 3. 兜底：本地 httpx 直抓（零成本，页面简单时可用） ----
+        try:
+            import httpx
+
+            resp = httpx.get(
+                url,
+                timeout=15.0,
+                follow_redirects=True,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
             )
-            results = response.get("results", [])
-            if results:
-                content = results[0].get("raw_content", "") or ""
+            if resp.status_code == 200 and resp.text:
+                content = _html_to_text(resp.text)
                 if content.strip():
-                    logger.info("Web fetch via Tavily fallback: %s", url)
-                    return str({"url": url, "content": content[:12000], "source": "tavily_fallback"})
-            return f"未能提取 {url} 的内容（Firecrawl 与 Tavily 均不可用）。"
+                    logger.info("Web fetch via local httpx: %s", url)
+                    return str({"url": url, "content": content[:12000], "source": "local_fetch"})
         except Exception as exc:
-            logger.error("Tavily fallback failed for %s: %s", url, exc)
-            return f"抓取失败: {exc}"
+            logger.warning("Local httpx fetch failed for %s: %s", url, exc)
+
+        return f"未能提取 {url} 的内容（Firecrawl/Tavily/本地直抓均不可用）。"
 
     return web_fetch
 

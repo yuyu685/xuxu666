@@ -52,6 +52,7 @@ class OrchestratorState(TypedDict, total=False):
     collected_data: dict[str, Any]  # {竞品名: 采集数据}
     collection_errors: dict[str, str]  # {竞品名: 错误信息}
     data_sources: list[str]
+    data_quality: dict[str, Any]  # 采集质量评估 {competitors, overall, insufficient}
 
     # 最终结果
     analysis_result: dict[str, Any] | None  # AnalysisResult.model_dump()
@@ -228,6 +229,7 @@ class CompetitorAnalysisOrchestrator:
                 "collected_data": collected,
                 "collection_errors": errors,
                 "data_sources": result.get("data_sources", []),
+                "data_quality": result.get("data_quality", {}),
                 "progress": STAGE_PROGRESS_MAP["collect_done"],
                 "current_stage": "analyze",
             }
@@ -339,6 +341,7 @@ class CompetitorAnalysisOrchestrator:
                 title=title,
                 focus=state.get("focus", "全方位分析"),
                 product_images=product_images or None,
+                data_quality=state.get("data_quality") or None,
             )
 
             # 本地化图片：下载远程截图到本地，避免 Firecrawl 签名 URL 过期失效
@@ -549,6 +552,7 @@ class CompetitorAnalysisOrchestrator:
             "collected_data": {},
             "collection_errors": {},
             "data_sources": [],
+            "data_quality": {},
             "analysis_result": None,
             "report_content": None,
             "report_id": None,
@@ -599,6 +603,7 @@ class CompetitorAnalysisOrchestrator:
             "collected_data": {},
             "collection_errors": {},
             "data_sources": [],
+            "data_quality": {},
             "analysis_result": None,
             "report_content": None,
             "report_id": None,

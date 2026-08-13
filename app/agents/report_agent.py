@@ -82,6 +82,7 @@ class ReportAgent:
         title: str = "竞品分析报告",
         focus: str = "全方位分析",
         product_images: dict[str, list[str]] | None = None,
+        data_quality: dict | None = None,
     ) -> str:
         """生成 Markdown 格式的完整分析报告。
 
@@ -90,6 +91,7 @@ class ReportAgent:
             title: 报告标题。
             focus: 分析重点描述。
             product_images: 可选，{竞品名: [图片URL列表]}，用于在报告中展示产品图片。
+            data_quality: 可选，采集质量评估，用于在报告开头标注数据完整度。
 
         Returns:
             str: Markdown 格式的完整报告文本。
@@ -97,9 +99,14 @@ class ReportAgent:
         logger.info("Generating report: %s", title)
 
         analysis_date = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        quality_note = ""
+        if data_quality:
+            from app.services.data_quality import format_quality_note
+
+            quality_note = format_quality_note(data_quality)
 
         try:
-            return await self._generate_with_llm(
+            content = await self._generate_with_llm(
                 analysis_result=analysis_result,
                 title=title,
                 focus=focus,
@@ -108,13 +115,18 @@ class ReportAgent:
             )
         except Exception as exc:
             logger.warning("LLM report generation failed (%s), falling back to template", exc)
-            return self._generate_from_template(
+            content = self._generate_from_template(
                 analysis_result=analysis_result,
                 title=title,
                 focus=focus,
                 analysis_date=analysis_date,
                 product_images=product_images,
             )
+
+        # 数据完整度标注放在报告最前（采集源受限时明确提示，避免误导）
+        if quality_note:
+            content = f"> {quality_note}\n\n---\n\n{content}"
+        return content
 
     async def _generate_with_llm(
         self,

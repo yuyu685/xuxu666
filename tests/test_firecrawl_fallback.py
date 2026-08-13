@@ -82,14 +82,38 @@ class TestWebFetchFallback:
         assert "tavily_fallback" in result
 
     @pytest.mark.asyncio
-    async def test_both_unavailable_returns_error(self, monkeypatch):
-        """Firecrawl 与 Tavily 都不可用时返回明确错误。"""
+    async def test_all_sources_unavailable_returns_error(self, monkeypatch):
+        """Firecrawl 禁用 + Tavily 空 + 本地直抓也失败 → 返回明确错误。"""
         monkeypatch.setattr("app.config.settings.firecrawl_enabled", False)
         fake_tavily = MagicMock()
         fake_tavily.extract.return_value = {"results": []}
 
-        with patch("tavily.TavilyClient", return_value=fake_tavily):
+        with (
+            patch("tavily.TavilyClient", return_value=fake_tavily),
+            patch("httpx.get", side_effect=Exception("network error")),
+        ):
             tool = create_web_fetch_tool()
             result = await tool.ainvoke({"url": "https://example.com"})
 
         assert "未能提取" in result
+
+    @pytest.mark.asyncio
+    async def test_local_httpx_fallback_used_when_tavily_empty(self, monkeypatch):
+        """Tavily 空结果时本地 httpx 直抓兜底成功。"""
+        monkeypatch.setattr("app.config.settings.firecrawl_enabled", False)
+        fake_tavily = MagicMock()
+        fake_tavily.extract.return_value = {"results": []}
+
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.text = "<html><body><h1>Example Domain</h1><p>This domain is for documentation.</p></body></html>"
+
+        with (
+            patch("tavily.TavilyClient", return_value=fake_tavily),
+            patch("httpx.get", return_value=fake_resp),
+        ):
+            tool = create_web_fetch_tool()
+            result = await tool.ainvoke({"url": "https://example.com"})
+
+        assert "Example Domain" in result
+        assert "local_fetch" in result
