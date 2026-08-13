@@ -1,24 +1,36 @@
-"""采集数据质量评估 — 计算每个竞品的数据完整度。
+"""采集数据质量评估 — 计算每个竞品的数据完整度与丰富度。
 
 竞品情报的核心价值 = 数据准 × 快 × 稳。采集可能因数据源不稳定而缺字段
-（Firecrawl 额度用尽、部分页面反爬等），本模块评估字段覆盖度，
-让下游（分析/报告）明确知道哪些维度"数据不足"，避免硬凑出误导性结论。
+（Firecrawl 额度用尽、部分页面反爬等）。本模块评估字段覆盖度与数据丰富度：
+
+- **存在性**：维度有没有数据
+- **丰富度**：数据是否够深（如定价只有套餐名没价格 = 浅数据，只给部分分）
+
+让下游（分析/报告）明确知道哪些维度"数据不足"或"数据偏浅"，避免硬凑误导。
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-# 维度权重（满分 100）：功能与定价是分析核心，权重最高
-DIMENSION_WEIGHTS: dict[str, int] = {
-    "products": 30,        # 产品功能（对比矩阵的基础）
-    "pricing": 25,         # 定价
-    "user_sentiment": 20,  # 口碑
-    "company_info": 15,    # 公司信息
-    "latest_news": 10,     # 新闻动态
+# 维度满分权重（合计 100）
+_DIMENSION_FULL: dict[str, int] = {
+    "products": 30,         # 产品功能（对比矩阵的基础）
+    "pricing": 25,          # 定价
+    "user_sentiment": 20,   # 口碑
+    "company_info": 15,     # 公司信息
+    "latest_news": 10,      # 新闻动态
 }
 
-# 各维度在采集数据中的字段名（可能不同来源命名略有差异）
+# 各维度的部分分（数据浅但非空）
+_DIMENSION_PARTIAL: dict[str, int] = {
+    "products": 15,
+    "pricing": 12,
+    "user_sentiment": 10,
+    "company_info": 8,
+    "latest_news": 5,
+}
+
 _FIELD_KEYS: dict[str, list[str]] = {
     "products": ["products"],
     "pricing": ["pricing"],
@@ -45,42 +57,110 @@ def _value_present(data: dict[str, Any], keys: list[str]) -> bool:
     return False
 
 
-def _products_have_features(data: dict[str, Any]) -> bool:
-    """产品维度要求至少有一个产品带 key_features（功能对比的基础）。"""
-    products = data.get("products")
+def _get_dim_value(data: dict[str, Any], keys: list[str]) -> Any:
+    for key in keys:
+        if data.get(key) is not None:
+            return data[key]
+    return None
+
+
+def _pricing_richness(pricing: Any) -> tuple[int, str]:
+    """定价维度：有套餐且有价格值 = 满；只有套餐无价格 = 部分。"""
+    if not isinstance(pricing, list) or not pricing:
+        return 0, "无定价数据"
+    plans_with_price = [p for p in pricing if isinstance(p, dict) and p.get("price")]
+    if plans_with_price:
+        return _DIMENSION_FULL["pricing"], ""
+    return _DIMENSION_PARTIAL["pricing"], "有套餐但缺价格"
+
+
+def _sentiment_richness(sentiment: Any) -> tuple[int, str]:
+    """口碑维度：有评分/评论数且有文本 = 满；只有数字无文本 = 部分。"""
+    if not isinstance(sentiment, dict) or not sentiment:
+        return 0, "无口碑数据"
+    has_number = sentiment.get("avg_rating") is not None or sentiment.get("review_count")
+    has_text = any(
+        sentiment.get(k)
+        for k in ("top_praise", "top_complaints", "sample_reviews", "reviews", "key_pain_points")
+    )
+    if has_number and has_text:
+        return _DIMENSION_FULL["user_sentiment"], ""
+    if has_number or has_text:
+        return _DIMENSION_PARTIAL["user_sentiment"], "口碑数据较浅（缺评分或评论）"
+    return _DIMENSION_PARTIAL["user_sentiment"], "口碑数据较浅"
+
+
+def _company_richness(company: Any) -> tuple[int, str]:
+    """公司信息：≥2 个字段 = 满；只有 1 个 = 部分。"""
+    if not isinstance(company, dict) or not company:
+        return 0, "无公司信息"
+    filled = sum(1 for v in company.values() if v)
+    if filled >= 2:
+        return _DIMENSION_FULL["company_info"], ""
+    return _DIMENSION_PARTIAL["company_info"], "公司信息较浅"
+
+
+def _news_richness(news: Any) -> tuple[int, str]:
+    """新闻维度：≥1 条带摘要/日期 = 满；只有标题 = 部分。"""
+    if not isinstance(news, list) or not news:
+        return 0, "无新闻数据"
+    for item in news:
+        if isinstance(item, dict) and (item.get("summary") or item.get("date") or item.get("content")):
+            return _DIMENSION_FULL["latest_news"], ""
+    return _DIMENSION_PARTIAL["latest_news"], "新闻仅标题"
+
+
+def _products_richness(products: Any) -> tuple[int, str]:
+    """产品维度：≥1 产品带 ≥2 个功能 = 满；仅 1 个功能 = 部分；0 个功能 = 缺失。"""
     if not isinstance(products, list) or not products:
-        return False
+        return 0, "无产品数据"
+    best = 0  # 0=缺失, 1=部分
     for p in products:
-        if isinstance(p, dict) and p.get("key_features"):
-            return True
-    return False
+        if isinstance(p, dict):
+            features = p.get("key_features") or p.get("features") or []
+            if isinstance(features, list) and len(features) >= 2:
+                return _DIMENSION_FULL["products"], ""
+            if isinstance(features, list) and len(features) == 1:
+                best = max(best, 1)
+    if best == 1:
+        return _DIMENSION_PARTIAL["products"], "功能信息较浅（仅 1 个功能）"
+    return 0, "无产品功能数据"
 
 
 def assess_competitor_data(data: dict[str, Any]) -> dict[str, Any]:
-    """评估单个竞品的采集数据完整度。
+    """评估单个竞品的采集数据完整度与丰富度。
 
     Args:
         data: 该竞品的采集数据。
 
     Returns:
-        {"score": 0-100, "missing": [缺失维度], "present": [有数据维度]}。
+        {"score": 0-100, "missing": [缺失维度], "partial": {维度: 说明}, "present": [有数据维度]}。
     """
     present: list[str] = []
     missing: list[str] = []
+    partial: dict[str, str] = {}
 
-    for dim, weight in DIMENSION_WEIGHTS.items():
-        keys = _FIELD_KEYS[dim]
-        ok = _value_present(data, keys)
-        # 产品维度额外要求带功能特征（否则分析做不出功能对比矩阵）
-        if dim == "products" and ok:
-            ok = _products_have_features(data)
-        if ok:
-            present.append(dim)
-        else:
+    score = 0
+    # 各维度：0 = 缺失，部分分 = 浅数据，满分 = 丰富
+    richness_checks = {
+        "products": lambda d: _products_richness(_get_dim_value(d, _FIELD_KEYS["products"])),
+        "pricing": lambda d: _pricing_richness(_get_dim_value(d, _FIELD_KEYS["pricing"])),
+        "user_sentiment": lambda d: _sentiment_richness(_get_dim_value(d, _FIELD_KEYS["user_sentiment"])),
+        "company_info": lambda d: _company_richness(_get_dim_value(d, _FIELD_KEYS["company_info"])),
+        "latest_news": lambda d: _news_richness(_get_dim_value(d, _FIELD_KEYS["latest_news"])),
+    }
+
+    for dim, check in richness_checks.items():
+        points, note = check(data)
+        if points == 0:
             missing.append(dim)
+        else:
+            present.append(dim)
+            score += points
+            if points < _DIMENSION_FULL[dim]:
+                partial[dim] = note
 
-    score = sum(DIMENSION_WEIGHTS[d] for d in present)
-    return {"score": score, "missing": missing, "present": present}
+    return {"score": score, "missing": missing, "partial": partial, "present": present}
 
 
 def assess_collection_quality(collected: dict[str, Any]) -> dict[str, Any]:
@@ -91,7 +171,7 @@ def assess_collection_quality(collected: dict[str, Any]) -> dict[str, Any]:
 
     Returns:
         {
-          "competitors": {竞品名: {score, missing, present}},
+          "competitors": {竞品名: {score, missing, partial, present}},
           "overall": 平均分,
           "insufficient": [低分竞品列表],
         }
@@ -127,6 +207,11 @@ def format_quality_note(quality: dict[str, Any]) -> str:
             status = "基本完整"
         else:
             status = "数据不足"
-        missing = "、".join(comp["missing"]) if comp["missing"] else "无"
-        lines.append(f"- {name}：完整度 {score}%（{status}，缺失：{missing}）")
+        parts = []
+        if comp["missing"]:
+            parts.append(f"缺失：{'、'.join(comp['missing'])}")
+        if comp["partial"]:
+            parts.append(f"偏浅：{'；'.join(comp['partial'].values())}")
+        detail = f"（{'，'.join(parts)}）" if parts else ""
+        lines.append(f"- {name}：完整度 {score}%（{status}{detail}）")
     return "⚠️ **数据完整度**（采集源受限时部分维度可能缺失）：\n" + "\n".join(lines)

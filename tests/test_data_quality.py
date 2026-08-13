@@ -10,7 +10,7 @@ from app.services.data_quality import (
 
 
 def _full_data():
-    """数据完整（所有维度都有）的竞品数据。"""
+    """数据完整且丰富（所有维度都有足够内容）的竞品数据。"""
     return {
         "competitor_name": "Notion",
         "url": "https://www.notion.so",
@@ -19,7 +19,11 @@ def _full_data():
             {"name": "Notion", "key_features": ["Docs", "Wikis", "Projects"]}
         ],
         "pricing": [{"plan": "Plus", "price": "$10"}],
-        "user_sentiment": {"avg_rating": 4.5, "review_count": 5000},
+        "user_sentiment": {
+            "avg_rating": 4.5,
+            "review_count": 5000,
+            "top_praise": ["Flexible", "Beautiful UI"],
+        },
         "latest_news": [{"title": "Notion launches AI", "date": "2024-06"}],
     }
 
@@ -53,6 +57,43 @@ class TestAssessCompetitorData:
         data["company_info"] = {}
         result = assess_competitor_data(data)
         assert "company_info" in result["missing"]
+
+
+class TestRichnessScoring:
+    """浅数据只给部分分。"""
+
+    def test_pricing_without_price_is_partial(self):
+        """有套餐名但没价格 → 定价只给部分分。"""
+        data = _full_data()
+        data["pricing"] = [{"plan": "Plus"}]
+        result = assess_competitor_data(data)
+        assert "pricing" in result["partial"]
+        # 100 - 25(定价满分) + 12(定价部分) = 87
+        assert result["score"] == 87
+
+    def test_sentiment_without_text_is_partial(self):
+        """有评分但无评论文本 → 口碑只给部分分。"""
+        data = _full_data()
+        data["user_sentiment"] = {"avg_rating": 4.5}
+        result = assess_competitor_data(data)
+        assert "user_sentiment" in result["partial"]
+        # 100 - 20 + 10 = 90
+        assert result["score"] == 90
+
+    def test_full_data_scores_100_with_richness(self):
+        """数据完整且丰富（含评论文本）才得满分。"""
+        result = assess_competitor_data(_full_data())
+        assert result["score"] == 100
+        assert result["partial"] == {}
+
+    def test_news_without_summary_is_partial(self):
+        """新闻只有标题无摘要/日期 → 只给部分分。"""
+        data = _full_data()
+        data["latest_news"] = [{"title": "Some announcement"}]
+        result = assess_competitor_data(data)
+        assert "latest_news" in result["partial"]
+        # 100 - 10 + 5 = 95
+        assert result["score"] == 95
 
 
 class TestAssessCollectionQuality:
