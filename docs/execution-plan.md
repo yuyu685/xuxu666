@@ -80,12 +80,12 @@
 3. ✅ **通知渠道实测**：飞书自定义机器人 Webhook 已配置（关键词"竞品"）。验证：curl 直连 `StatusCode:0` + 应用代码路径投递 `HTTP 200`（交互卡片），`FEISHU_WEBHOOK_URL` 已写入 .env（gitignored）
 4. ✅ **PDF 导出质量**：导出前把本地图片 URL 解析为文件路径（weasyprint base_url），PDF 已确认嵌入图片（199KB，含 /Image 对象）
 
-### P3 — 体验与扩展（按需）
+### P3 — 体验与扩展（进行中）
 
-1. Web UI 改进（详见 `docs/ui-review.md`）：监控管理界面、XSS 修复、表单交互优化
-2. Dify 对话流实测与调优
-3. 知识库（Qdrant）在分析中的实际利用率评估：当前 36 个 points，确认 collector/analyzer 是否真的在用
-4. 多 worker 扩展前提：调度器与后台任务的单实例约束需先解决（调度器迁出 API 进程或换分布式锁）
+1. ✅ **Web UI 改进**：监控管理界面（创建/列表/删除，commit `b0ac275`）、XSS 修复（P2 完成）；剩余表单交互优化见 `docs/ui-review.md`
+2. ⏳ **Dify 对话流实测与调优**
+3. ⏳ **知识库利用率评估**：分析日志已见 Qdrant 检索命中，抽查报告是否实际使用行业背景
+4. ⏳ **多 worker 扩展前提**：调度器与后台任务的单实例约束需先解决（调度器迁出 API 进程或换分布式锁）
 
 ---
 
