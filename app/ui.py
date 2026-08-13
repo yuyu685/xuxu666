@@ -265,11 +265,18 @@ UI_HTML = r"""<!DOCTYPE html>
   var currentReportId = null;
 
   // ====== API 封装：统一携带 X-API-Key ======
+  // 优先读输入框当前值（含后端自动填入的），其次读浏览器保存的 Key
+  function getApiKey() {
+    var input = document.getElementById('api-key');
+    var fromInput = input ? input.value.trim() : '';
+    return fromInput || localStorage.getItem('cr_api_key') || '';
+  }
+
   function apiFetch(path, options) {
     options = options || {};
     options.headers = options.headers || {};
-    // 从 localStorage 读取 API Key（可能为空字符串；后端未配置 api_auth_key 时忽略该头）
-    options.headers['X-API-Key'] = localStorage.getItem('cr_api_key') || '';
+    // 可能为空字符串；后端未配置 api_auth_key 时忽略该头
+    options.headers['X-API-Key'] = getApiKey();
     if (options.body && !options.headers['Content-Type']) {
       options.headers['Content-Type'] = 'application/json';
     }
