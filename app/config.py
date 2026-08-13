@@ -109,6 +109,8 @@ class Settings(BaseSettings):
     firecrawl_base_url: str = "https://api.firecrawl.dev"
     firecrawl_max_pages: int = 20
     firecrawl_max_depth: int = 3
+    # 额度用尽或不想用时设为 false：采集工具返回明确提示，引导 LLM 用 Tavily 替代
+    firecrawl_enabled: bool = True
 
     # -----------------------------------------------------------------------
     # Tavily

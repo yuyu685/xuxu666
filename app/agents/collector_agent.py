@@ -23,7 +23,7 @@ from app.tools import (
     create_firecrawl_crawl_tool,
     create_firecrawl_extract_tool,
     create_firecrawl_image_tool,
-    create_firecrawl_scrape_tool,
+    create_web_fetch_tool,
     create_knowledge_base_tool,
     create_tavily_search_tool,
 )
@@ -63,10 +63,14 @@ class CollectorAgent:
         self._tools: list | None = None
 
     def _build_tools(self) -> list:
-        """构建工具列表（延迟创建，避免循环依赖）。"""
+        """构建工具列表（延迟创建，避免循环依赖）。
+
+        单页抓取用 create_web_fetch_tool()：Firecrawl 为主、Tavily 自动备用，
+        避免 Firecrawl 额度用尽时采集中断。
+        """
         if self._tools is None:
             self._tools = [
-                create_firecrawl_scrape_tool(),
+                create_web_fetch_tool(),
                 create_firecrawl_crawl_tool(),
                 create_firecrawl_extract_tool(),
                 create_firecrawl_image_tool(),
@@ -256,11 +260,19 @@ class CollectorAgent:
         Returns:
             str | None: 截图 URL，失败返回 None。
         """
+        from app.config import settings
+
+        # Firecrawl 禁用（额度用尽等）时跳过截图，不产生噪音报错
+        if not settings.firecrawl_enabled:
+            return None
+
         try:
             from firecrawl import V1FirecrawlApp
-            from app.config import settings
 
-            client = V1FirecrawlApp(api_key=settings.firecrawl_api_key)
+            client = V1FirecrawlApp(
+                api_key=settings.firecrawl_api_key,
+                base_url=settings.firecrawl_base_url,
+            )
             result = client.scrape_url(url, formats=["screenshot"])
             screenshot_url = ""
             if hasattr(result, "screenshot"):

@@ -36,8 +36,46 @@ def _get_firecrawl_client() -> V1FirecrawlApp:
     if _firecrawl_app is None:
         _firecrawl_app = V1FirecrawlApp(
             api_key=settings.firecrawl_api_key,
+            base_url=settings.firecrawl_base_url,
         )
     return _firecrawl_app
+
+
+# ---------------------------------------------------------------------------
+# 额度/可用性处理
+# ---------------------------------------------------------------------------
+
+_QUOTA_MARKERS = (
+    "429", "402", "quota", "credit", "billing", "payment",
+    "rate limit", "insufficient", "额度", "余额", "充值", "计费",
+)
+
+
+def _quota_error_hint(exc: Exception) -> str | None:
+    """检测 Firecrawl 额度/计费类错误。
+
+    Returns:
+        str | None: 命中额度错误时返回给 LLM 的明确提示，否则 None。
+    """
+    text = str(exc).lower()
+    if any(m in text for m in _QUOTA_MARKERS):
+        return (
+            "Firecrawl 抓取服务不可用（额度已用尽或接口报错）。"
+            "请改用 Tavily 搜索工具获取竞品信息，跳过网页抓取和截图。"
+        )
+    return None
+
+
+def _disabled_hint() -> str:
+    """Firecrawl 被禁用时的提示。"""
+    return (
+        "Firecrawl 抓取服务已禁用（FIRECRAWL_ENABLED=false）。"
+        "请改用 Tavily 搜索等替代工具获取竞品信息。"
+    )
+
+
+def _firecrawl_available() -> bool:
+    return settings.firecrawl_enabled
 
 
 # ---------------------------------------------------------------------------
@@ -89,6 +127,8 @@ def create_firecrawl_scrape_tool() -> Any:
 
         适用场景: 竞品官网首页、定价页、功能页、更新日志等。
         """
+        if not _firecrawl_available():
+            return _disabled_hint()
         client = _get_firecrawl_client()
         fmt = formats or ["markdown"]
         try:
@@ -96,6 +136,10 @@ def create_firecrawl_scrape_tool() -> Any:
             logger.info("Firecrawl scrape success: %s", url)
             return str(result)
         except Exception as exc:
+            hint = _quota_error_hint(exc)
+            if hint:
+                logger.warning("Firecrawl scrape quota issue for %s: %s", url, exc)
+                return hint
             logger.error("Firecrawl scrape failed for %s: %s", url, exc)
             return f"抓取失败: {exc}"
 
@@ -111,6 +155,8 @@ def create_firecrawl_crawl_tool() -> Any:
 
         适用场景: 全面采集竞品网站、帮助文档、博客文章。
         """
+        if not _firecrawl_available():
+            return _disabled_hint()
         client = _get_firecrawl_client()
         pages_limit = max_pages or settings.firecrawl_max_pages
         try:
@@ -122,6 +168,10 @@ def create_firecrawl_crawl_tool() -> Any:
             logger.info("Firecrawl crawl success: %s (%d pages)", url, pages_limit)
             return str(result)
         except Exception as exc:
+            hint = _quota_error_hint(exc)
+            if hint:
+                logger.warning("Firecrawl crawl quota issue for %s: %s", url, exc)
+                return hint
             logger.error("Firecrawl crawl failed for %s: %s", url, exc)
             return f"整站抓取失败: {exc}"
 
@@ -137,6 +187,8 @@ def create_firecrawl_extract_tool() -> Any:
 
         适用场景: 从定价页提取套餐价格、从功能页提取功能列表、提取公司融资信息。
         """
+        if not _firecrawl_available():
+            return _disabled_hint()
         client = _get_firecrawl_client()
         try:
             result = client.extract(
@@ -146,6 +198,10 @@ def create_firecrawl_extract_tool() -> Any:
             logger.info("Firecrawl extract success: %s", url)
             return str(result)
         except Exception as exc:
+            hint = _quota_error_hint(exc)
+            if hint:
+                logger.warning("Firecrawl extract quota issue for %s: %s", url, exc)
+                return hint
             logger.error("Firecrawl extract failed for %s: %s", url, exc)
             return f"结构化提取失败: {exc}"
 
@@ -168,6 +224,8 @@ def create_firecrawl_image_tool() -> Any:
         适用场景: 获取竞品官网首页截图作为报告中产品展示图。
         返回截图图片 URL。
         """
+        if not _firecrawl_available():
+            return _disabled_hint()
         client = _get_firecrawl_client()
         try:
             result = client.scrape_url(url, formats=["screenshot"])
@@ -179,10 +237,85 @@ def create_firecrawl_image_tool() -> Any:
                 return str({"screenshot_url": screenshot_url, "page_url": url})
             return str({"screenshot_url": "", "page_url": url, "error": "截图不可用"})
         except Exception as exc:
+            hint = _quota_error_hint(exc)
+            if hint:
+                logger.warning("Firecrawl screenshot quota issue for %s: %s", url, exc)
+                return str({"screenshot_url": "", "page_url": url, "error": hint})
             logger.error("Firecrawl screenshot failed for %s: %s", url, exc)
             return str({"screenshot_url": "", "page_url": url, "error": str(exc)})
 
     return firecrawl_image
+
+
+class WebFetchInput(BaseModel):
+    """统一网页抓取参数。"""
+
+    url: str = Field(..., description="要抓取的页面 URL")
+
+
+def create_web_fetch_tool() -> Any:
+    """创建「统一网页抓取」LangChain Tool — Firecrawl 为主，Tavily 为自动备用。
+
+    调用方（LLM/采集 Agent）无需关心底层用哪个抓取服务：
+    1. Firecrawl 可用时优先用它（单页 markdown）
+    2. Firecrawl 额度用尽/禁用/失败时，自动回退到 Tavily extract
+    """
+
+    @tool(args_schema=WebFetchInput)
+    async def web_fetch(url: str) -> str:
+        """抓取单个网页正文内容（Markdown）。
+
+        适用场景: 竞品官网首页、定价页、功能页、更新日志等页面内容。
+        内部自动选择抓取服务（Firecrawl → Tavily 备用），无需指定。
+
+        Args:
+            url: 要抓取的页面 URL。
+
+        Returns:
+            str: 页面正文（markdown），失败时返回错误说明。
+        """
+        # ---- 1. 主源：Firecrawl ----
+        if _firecrawl_available():
+            try:
+                result = _get_firecrawl_client().scrape_url(url, formats=["markdown"])
+                # 从结果提取 markdown 正文
+                content = ""
+                if hasattr(result, "markdown"):
+                    content = result.markdown or ""
+                elif isinstance(result, dict):
+                    content = result.get("markdown", "") or ""
+                if not content and not isinstance(result, str):
+                    content = str(result)
+                if content and content.strip():
+                    logger.info("Web fetch via Firecrawl: %s", url)
+                    return str({"url": url, "content": content[:12000]})
+                logger.warning("Firecrawl returned empty for %s, falling back to Tavily", url)
+            except Exception as exc:
+                logger.warning("Firecrawl fetch failed for %s (%s), falling back to Tavily", url, exc)
+
+        # ---- 2. 备用源：Tavily extract ----
+        try:
+            from tavily import TavilyClient
+
+            client = TavilyClient(api_key=settings.tavily_api_key)
+            response = client.extract(
+                urls=[url],
+                format="markdown",
+                extract_depth="basic",
+                timeout=30,
+            )
+            results = response.get("results", [])
+            if results:
+                content = results[0].get("raw_content", "") or ""
+                if content.strip():
+                    logger.info("Web fetch via Tavily fallback: %s", url)
+                    return str({"url": url, "content": content[:12000], "source": "tavily_fallback"})
+            return f"未能提取 {url} 的内容（Firecrawl 与 Tavily 均不可用）。"
+        except Exception as exc:
+            logger.error("Tavily fallback failed for %s: %s", url, exc)
+            return f"抓取失败: {exc}"
+
+    return web_fetch
 
 
 def get_all_firecrawl_tools() -> list[Any]:

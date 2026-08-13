@@ -101,3 +101,61 @@ def create_tavily_search_tool() -> Any:
             return f"搜索失败: {exc}"
 
     return tavily_search
+
+
+class TavilyExtractInput(BaseModel):
+    """Tavily 页面提取参数（Firecrawl 抓取的替代方案）。"""
+
+    url: str = Field(..., description="要提取内容的页面 URL")
+    query: str = Field(
+        default="",
+        description="可选，提取时优先聚焦的内容描述",
+    )
+
+
+def create_tavily_extract_tool() -> Any:
+    """创建「Tavily 页面提取」LangChain Tool。
+
+    从指定 URL 提取页面正文内容（markdown），用于替代 Firecrawl 的
+    scrape/extract —— 当 Firecrawl 额度用尽或被禁用时，采集仍可进行。
+    """
+
+    @tool(args_schema=TavilyExtractInput)
+    async def tavily_extract(url: str, query: str = "") -> str:
+        """抓取指定网页的正文内容（Markdown 格式）。
+
+        适用场景（Firecrawl 不可用时的替代）:
+        - 抓取竞品官网首页、定价页、功能页的文字内容
+        - 提取产品介绍、更新日志等页面正文
+
+        Args:
+            url: 要抓取的页面 URL。
+            query: 可选，指定提取时聚焦的内容，如 "定价信息"。
+
+        Returns:
+            str: 页面提取结果（markdown 正文，含来源 URL）。
+        """
+        client = _get_tavily_client()
+        try:
+            response = client.extract(
+                urls=[url],
+                format="markdown",
+                extract_depth="basic",
+                query=query or None,
+                timeout=30,
+            )
+            results = response.get("results", [])
+            logger.info("Tavily extract success: %s (%d results)", url, len(results))
+            if not results:
+                return f"未能从 {url} 提取到内容（页面可能被反爬或需登录）。"
+            # 只返回正文与来源，控制 token
+            simplified = {
+                "url": url,
+                "content": (results[0].get("raw_content", "") or "")[:8000],
+            }
+            return str(simplified)
+        except Exception as exc:
+            logger.error("Tavily extract failed for %s: %s", url, exc)
+            return f"页面提取失败: {exc}"
+
+    return tavily_extract
