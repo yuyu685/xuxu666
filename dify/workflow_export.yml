@@ -1,14 +1,21 @@
 # =============================================================================
-# CompetitorRadar — Dify 对话工作流定义
+# CompetitorRadar — Dify 对话工作流定义（完整版）
 # =============================================================================
 # 导入方式: Dify 控制台 → 工作室 → 导入 DSL
-# 适配 Dify 1.0+ 版本
+# 适配 Dify 1.0+ 版本（已在 1.16.1 验证导入）
 #
 # 工作流流程:
-#   用户输入 → 意图识别 → 参数提取 → HTTP调用FastAPI
-#       → 条件分支(成功/失败) → 报告格式化 → 输出
+#   用户输入 → 意图识别 → 按意图路由:
+#     - analyze: 参数提取 → URL确认 → 调 analyze API → 保存task_id → 回复
+#     - check_status: 查任务进度（completed 时保存 report_id）
+#     - get_report: 拉取报告详情
+#     - list_reports: 列出历史报告
+#     - unknown: 引导提示
 #
-# 各节点说明见内联注释。
+# 注意:
+#   - 对话变量引用用 {{#conversation.<name>#}}（不是 conversation_variables.<id>）
+#   - HTTP 节点需 X-API-Key 头（对应 .env 的 API_AUTH_KEY）
+#   - LLM 节点模型需在 Dify 控制台配置
 # =============================================================================
 
 app:
@@ -19,6 +26,9 @@ app:
   name: CompetitorRadar
   use_icon_as_answer_icon: false
 
+kind: app
+version: 0.5.0
+
 # ---------------------------------------------------------------------------
 # 工作流图
 # ---------------------------------------------------------------------------
@@ -28,10 +38,12 @@ workflow:
       name: last_task_id
       value_type: string
       value: ""
+      selector: [conversation, last_task_id]
     - id: cv_last_report_id
       name: last_report_id
       value_type: string
       value: ""
+      selector: [conversation, last_report_id]
 
   # 运行时环境变量（从 Dify 环境变量注入）
   environment_variables:
@@ -71,7 +83,7 @@ workflow:
               max_length: 2000
 
       # =======================================================================
-      # 节点 2: 意图识别 — 判断用户意图
+      # 节点 2: 意图识别
       # =======================================================================
       - id: intent_recognition
         type: llm
@@ -114,11 +126,66 @@ workflow:
               size: 5
 
       # =======================================================================
-      # 节点 3: 参数提取 — 从用户输入中提取分析参数
+      # 意图路由（if-else 链）
+      # =======================================================================
+      - id: route_intent_analyze
+        type: if-else
+        position: { x: 400, y: 380 }
+        data:
+          title: 意图=分析？
+          conditions:
+            - variable: "{{#intent_recognition.output.intent#}}"
+              comparison_operator: is
+              value: analyze
+
+      - id: route_intent_status
+        type: if-else
+        position: { x: 700, y: 380 }
+        data:
+          title: 意图=查进度？
+          conditions:
+            - variable: "{{#intent_recognition.output.intent#}}"
+              comparison_operator: is
+              value: check_status
+
+      - id: route_intent_report
+        type: if-else
+        position: { x: 1000, y: 380 }
+        data:
+          title: 意图=看报告？
+          conditions:
+            - variable: "{{#intent_recognition.output.intent#}}"
+              comparison_operator: is
+              value: get_report
+
+      - id: route_intent_list
+        type: if-else
+        position: { x: 1300, y: 380 }
+        data:
+          title: 意图=列报告？
+          conditions:
+            - variable: "{{#intent_recognition.output.intent#}}"
+              comparison_operator: is
+              value: list_reports
+
+      - id: unknown_intent
+        type: answer
+        position: { x: 1300, y: 560 }
+        data:
+          title: 无法理解
+          answer: |
+            我没完全理解你的意图 😅 你可以这样说：
+            - **分析竞品**：`分析 Notion 和 Airtable`（或"对比 Figma 和 Canva"）
+            - **查询进度**：`查询进度`（分析启动后）
+            - **查看报告**：`查看报告`（分析完成后）
+            - **列出报告**：`列出报告`
+
+      # =======================================================================
+      # 节点: 参数提取
       # =======================================================================
       - id: parameter_extraction
         type: llm
-        position: { x: 400, y: 380 }
+        position: { x: 400, y: 560 }
         data:
           title: 参数提取
           desc: 从对话中提取竞品名称、URL、分析重点
@@ -184,11 +251,11 @@ workflow:
               size: 5
 
       # =======================================================================
-      # 节点 4: URL 确认检查
+      # URL 确认检查
       # =======================================================================
       - id: url_check
         type: if-else
-        position: { x: 400, y: 560 }
+        position: { x: 400, y: 740 }
         data:
           title: URL 是否完整？
           desc: 检查是否需要向用户确认 URL
@@ -197,15 +264,11 @@ workflow:
               comparison_operator: is
               value: true
 
-      # =======================================================================
-      # 节点 5: 请求用户确认 URL
-      # =======================================================================
       - id: ask_url_confirmation
         type: answer
-        position: { x: 100, y: 720 }
+        position: { x: 100, y: 900 }
         data:
           title: 确认 URL
-          desc: 请用户提供缺失的 URL
           answer: |
             我在已知库中没找到以下竞品的 URL，请补充：
 
@@ -214,14 +277,13 @@ workflow:
             请用格式：`竞品名: https://...` 提供 URL 后继续。
 
       # =======================================================================
-      # 节点 6: HTTP 调用 — 触发 fastapi 分析
+      # 触发分析 API
       # =======================================================================
       - id: call_analyze_api
         type: http-request
-        position: { x: 400, y: 720 }
+        position: { x: 650, y: 900 }
         data:
           title: 触发分析
-          desc: 调用 CompetitorRadar FastAPI 启动分析
           method: post
           url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/analyze"
           authorization:
@@ -241,29 +303,32 @@ workflow:
             write: 30
           error_handle_mode: terminated
 
-      # =======================================================================
-      # 节点 7: 判断 API 调用结果
-      # =======================================================================
       - id: check_api_response
         type: if-else
-        position: { x: 400, y: 900 }
+        position: { x: 650, y: 1080 }
         data:
           title: API 调用成功？
-          desc: 检查 FastAPI 返回状态
           conditions:
             - variable: "{{#call_analyze_api.status_code#}}"
               comparison_operator: in
               value: [200, 201]
 
-      # =======================================================================
-      # 节点 8: 开始分析成功提示 + 启动轮询
-      # =======================================================================
+      - id: assign_task_id
+        type: assigner
+        position: { x: 650, y: 1260 }
+        data:
+          title: 保存任务ID
+          desc: 把返回的 task_id 存入对话变量
+          type: assigner
+          assigned_variable_selector: [conversation, last_task_id]
+          input_variable_selector: [call_analyze_api, body, task_id]
+          write_mode: over-write
+
       - id: analysis_started
         type: answer
-        position: { x: 400, y: 1080 }
+        position: { x: 650, y: 1440 }
         data:
           title: 分析已启动
-          desc: 告知用户任务已创建
           answer: |
             ✅ 竞品分析任务已启动！
 
@@ -274,21 +339,13 @@ workflow:
 
             我正在为你采集竞品数据并进行深度分析，预计需要 2-5 分钟。
 
-            你可以：
-            - 输入「**查询进度**」查看分析状态
-            - 等待完成后自动返回报告
+            你可以输入「**查询进度**」查看分析状态。
 
-            现在开始执行...
-
-      # =======================================================================
-      # 节点 9: API 失败处理
-      # =======================================================================
       - id: api_error
         type: answer
-        position: { x: 750, y: 900 }
+        position: { x: 1000, y: 1080 }
         data:
           title: 服务异常
-          desc: 告知用户 API 调用失败
           answer: |
             ❌ 分析服务暂时不可用。
 
@@ -297,22 +354,38 @@ workflow:
 
             可能原因：
             - CompetitorRadar 服务未启动
-            - API Key 配置错误
+            - API Key 配置错误（检查 Dify 环境变量 API_KEY）
             - 网络连接问题
 
-            请检查服务状态后重试。输入 `健康检查` 可查看服务状态。
+      # =======================================================================
+      # 查进度路径
+      # =======================================================================
+      - id: check_task_exists
+        type: if-else
+        position: { x: 700, y: 560 }
+        data:
+          title: 有任务记录？
+          conditions:
+            - variable: "{{#conversation.last_task_id#}}"
+              comparison_operator: not empty
 
-      # =======================================================================
-      # 节点 10: 查进度 — 调用 GET /analyze/{task_id}
-      # =======================================================================
+      - id: no_task_fallback
+        type: answer
+        position: { x: 700, y: 740 }
+        data:
+          title: 无任务提示
+          answer: |
+            ⚠️ 还没有分析任务记录。
+
+            请先输入「**分析 竞品A 和 竞品B**」开始一次竞品分析。
+
       - id: check_status
         type: http-request
-        position: { x: 400, y: 1260 }
+        position: { x: 700, y: 920 }
         data:
           title: 查询分析进度
-          desc: 轮询 FastAPI 获取任务状态
           method: get
-          url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/analyze/{{#conversation_variables.cv_last_task_id#}}"
+          url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/analyze/{{#conversation.last_task_id#}}"
           authorization:
             type: no-auth
           headers: "X-API-Key: {{#env.API_KEY#}}"
@@ -322,12 +395,30 @@ workflow:
             write: 5
           error_handle_mode: terminated
 
-      # =======================================================================
-      # 节点 11: 进度格式化输出
-      # =======================================================================
+      - id: status_completed_check
+        type: if-else
+        position: { x: 700, y: 1100 }
+        data:
+          title: 分析已完成？
+          conditions:
+            - variable: "{{#check_status.body.status#}}"
+              comparison_operator: is
+              value: completed
+
+      - id: assign_report_id
+        type: assigner
+        position: { x: 700, y: 1280 }
+        data:
+          title: 保存报告ID
+          desc: 分析完成后把 report_id 存入对话变量
+          type: assigner
+          assigned_variable_selector: [conversation, last_report_id]
+          input_variable_selector: [check_status, body, report_id]
+          write_mode: over-write
+
       - id: format_progress
         type: llm
-        position: { x: 400, y: 1440 }
+        position: { x: 700, y: 1460 }
         data:
           title: 格式化进度
           desc: 将进度数据转化为友好的中文回复
@@ -363,16 +454,35 @@ workflow:
               size: 3
 
       # =======================================================================
-      # 节点 12: 查看报告 — 调用 GET /reports/{report_id}
+      # 查看报告路径
       # =======================================================================
+      - id: check_report_exists
+        type: if-else
+        position: { x: 1000, y: 560 }
+        data:
+          title: 有报告记录？
+          conditions:
+            - variable: "{{#conversation.last_report_id#}}"
+              comparison_operator: not empty
+
+      - id: no_report_fallback
+        type: answer
+        position: { x: 1000, y: 740 }
+        data:
+          title: 无报告提示
+          answer: |
+            ⚠️ 还没有可查看的报告。
+
+            请先完成一次分析（输入「**分析 竞品A 和 竞品B**」），
+            或输入「**列出报告**」查看历史报告列表。
+
       - id: get_report_detail
         type: http-request
-        position: { x: 400, y: 1620 }
+        position: { x: 1000, y: 920 }
         data:
           title: 获取报告
-          desc: 从 FastAPI 拉取报告详情
           method: get
-          url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/reports/{{#conversation_variables.cv_last_report_id#}}"
+          url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/reports/{{#conversation.last_report_id#}}"
           authorization:
             type: no-auth
           headers: "X-API-Key: {{#env.API_KEY#}}"
@@ -382,12 +492,9 @@ workflow:
             write: 5
           error_handle_mode: terminated
 
-      # =======================================================================
-      # 节点 13: 报告摘要输出
-      # =======================================================================
       - id: format_report_output
         type: llm
-        position: { x: 400, y: 1800 }
+        position: { x: 1000, y: 1100 }
         data:
           title: 格式化报告
           desc: 生成报告摘要和可操作建议
@@ -414,9 +521,7 @@ workflow:
                 2. **P2**: {行动}（投入: {effort} | 效果: {impact}）
                 3. **P3**: {行动}（投入: {effort} | 效果: {impact}）
 
-                ---
-                📄 [查看完整报告]({{#env.FASTAPI_BASE_URL#}}/api/v1/reports/{{#conversation_variables.cv_last_report_id#}})
-                📥 [下载 PDF]({{#env.FASTAPI_BASE_URL#}}/api/v1/reports/{{#conversation_variables.cv_last_report_id#}}/pdf)
+                报告链接请在 Dify 中直接查看完整报告。
             - role: user
               text: |
                 报告标题: {{#get_report_detail.body.title#}}
@@ -430,11 +535,61 @@ workflow:
               size: 3
 
       # =======================================================================
-      # 节点 14: 结束
+      # 列出报告路径
+      # =======================================================================
+      - id: list_reports_http
+        type: http-request
+        position: { x: 1300, y: 560 }
+        data:
+          title: 列出报告
+          method: get
+          url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/reports?page=1&page_size=5"
+          authorization:
+            type: no-auth
+          headers: "X-API-Key: {{#env.API_KEY#}}"
+          timeout:
+            connect: 5
+            read: 15
+            write: 5
+          error_handle_mode: terminated
+
+      - id: format_reports_list
+        type: llm
+        position: { x: 1300, y: 740 }
+        data:
+          title: 格式化报告列表
+          desc: 把历史报告列表转为友好的中文回复
+          model:
+            provider: openai
+            name: gpt-4o-mini
+            mode: chat
+            completion_params:
+              temperature: 0.3
+              max_tokens: 500
+          prompt_template:
+            - role: system
+              text: |
+                你是报告列表整理助手。把历史报告列表输出为友好的 Markdown：
+
+                ## 📄 历史报告（共 {total} 份）
+                1. **{title}** — {created_at}
+
+                如果列表为空，回复"暂无历史报告，先发起一次分析吧"。
+                提醒用户可以输入「查看报告」查看最新一份。
+            - role: user
+              text: |
+                报告列表: {{#list_reports_http.body#}}
+          memory:
+            window:
+              enabled: true
+              size: 3
+
+      # =======================================================================
+      # 结束
       # =======================================================================
       - id: end
         type: end
-        position: { x: 400, y: 2000 }
+        position: { x: 400, y: 1800 }
         data:
           title: 结束
           outputs:
@@ -442,56 +597,163 @@ workflow:
               type: string
 
     # =======================================================================
-    # 边 — 连接所有节点
+    # 边 — 完整接线
     # =======================================================================
     edges:
-      # 主流程
+      # 主入口
       - source: start
         target: intent_recognition
         sourceHandle: source
         targetHandle: target
 
-      # 意图路由（简化版：只处理 analyze 和 check_status）
-      # 如果意图是 analyze → 参数提取
+      # 意图路由
       - source: intent_recognition
+        target: route_intent_analyze
+        sourceHandle: source
+        targetHandle: target
+      - source: route_intent_analyze
         target: parameter_extraction
+        sourceHandle: "true"
+        targetHandle: target
+      - source: route_intent_analyze
+        target: route_intent_status
+        sourceHandle: "false"
+        targetHandle: target
+      - source: route_intent_status
+        target: check_task_exists
+        sourceHandle: "true"
+        targetHandle: target
+      - source: route_intent_status
+        target: route_intent_report
+        sourceHandle: "false"
+        targetHandle: target
+      - source: route_intent_report
+        target: check_report_exists
+        sourceHandle: "true"
+        targetHandle: target
+      - source: route_intent_report
+        target: route_intent_list
+        sourceHandle: "false"
+        targetHandle: target
+      - source: route_intent_list
+        target: list_reports_http
+        sourceHandle: "true"
+        targetHandle: target
+      - source: route_intent_list
+        target: unknown_intent
+        sourceHandle: "false"
+        targetHandle: target
+      - source: unknown_intent
+        target: end
         sourceHandle: source
         targetHandle: target
 
-      # 参数提取后 → URL 校验
+      # 分析路径
       - source: parameter_extraction
         target: url_check
         sourceHandle: source
         targetHandle: target
-
-      # URL 不完整 → 要求确认
       - source: url_check
         target: ask_url_confirmation
         sourceHandle: "true"
         targetHandle: target
-
-      # URL 完整 → 调用分析 API
       - source: url_check
         target: call_analyze_api
         sourceHandle: "false"
         targetHandle: target
-
-      # 分析 API → 检查响应
       - source: call_analyze_api
         target: check_api_response
         sourceHandle: source
         targetHandle: target
-
-      # API 成功 → 启动成功提示
       - source: check_api_response
-        target: analysis_started
+        target: assign_task_id
         sourceHandle: "true"
         targetHandle: target
-
-      # API 失败 → 错误提示
       - source: check_api_response
         target: api_error
         sourceHandle: "false"
+        targetHandle: target
+      - source: assign_task_id
+        target: analysis_started
+        sourceHandle: source
+        targetHandle: target
+      - source: analysis_started
+        target: end
+        sourceHandle: source
+        targetHandle: target
+      - source: ask_url_confirmation
+        target: end
+        sourceHandle: source
+        targetHandle: target
+      - source: api_error
+        target: end
+        sourceHandle: source
+        targetHandle: target
+
+      # 查进度路径
+      - source: check_task_exists
+        target: check_status
+        sourceHandle: "true"
+        targetHandle: target
+      - source: check_task_exists
+        target: no_task_fallback
+        sourceHandle: "false"
+        targetHandle: target
+      - source: no_task_fallback
+        target: end
+        sourceHandle: source
+        targetHandle: target
+      - source: check_status
+        target: status_completed_check
+        sourceHandle: source
+        targetHandle: target
+      - source: status_completed_check
+        target: assign_report_id
+        sourceHandle: "true"
+        targetHandle: target
+      - source: status_completed_check
+        target: format_progress
+        sourceHandle: "false"
+        targetHandle: target
+      - source: assign_report_id
+        target: format_progress
+        sourceHandle: source
+        targetHandle: target
+      - source: format_progress
+        target: end
+        sourceHandle: source
+        targetHandle: target
+
+      # 查看报告路径
+      - source: check_report_exists
+        target: get_report_detail
+        sourceHandle: "true"
+        targetHandle: target
+      - source: check_report_exists
+        target: no_report_fallback
+        sourceHandle: "false"
+        targetHandle: target
+      - source: no_report_fallback
+        target: end
+        sourceHandle: source
+        targetHandle: target
+      - source: get_report_detail
+        target: format_report_output
+        sourceHandle: source
+        targetHandle: target
+      - source: format_report_output
+        target: end
+        sourceHandle: source
+        targetHandle: target
+
+      # 列出报告路径
+      - source: list_reports_http
+        target: format_reports_list
+        sourceHandle: source
+        targetHandle: target
+      - source: format_reports_list
+        target: end
+        sourceHandle: source
         targetHandle: target
 
     # =======================================================================
@@ -500,4 +762,4 @@ workflow:
     viewport:
       x: 0
       y: 0
-      zoom: 0.8
+      zoom: 0.7
