@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     redis_port: int = 6379
     redis_password: str = "difyai123456"
     redis_db: int = 3
+    # 多副本部署时用 Redis 分布式锁保证调度器只在一个实例运行
+    scheduler_lock_enabled: bool = True
 
     @property
     def celery_broker_url(self) -> str:

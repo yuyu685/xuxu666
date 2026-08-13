@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -68,6 +70,10 @@ class SchedulerService:
         service.add_monitor(MonitorConfig(competitors=[...], schedule_cron="0 9 * * 1"))
     """
 
+    # 调度器分布式锁（多副本时保证只有一个实例运行调度器）
+    _LOCK_KEY = "competitor_radar:scheduler_lock"
+    _LOCK_TTL = 60  # 秒；后台线程每 TTL/2 续期一次
+
     def __init__(self) -> None:
         """初始化调度器。"""
         self._scheduler = AsyncIOScheduler(
@@ -80,19 +86,30 @@ class SchedulerService:
         )
         # 注意：历史快照不保存在内存中，统一以数据库 monitor_jobs.last_snapshot 为基线
         #（调度器与 worker 是不同进程，内存快照无法共享）
+        self._lock_acquired = False
+        self._instance_id = str(uuid4())
+        self._lock_thread: threading.Thread | None = None
 
     # -----------------------------------------------------------------------
     # 生命周期
     # -----------------------------------------------------------------------
 
     def start(self) -> None:
-        """启动调度器。"""
-        if not self._scheduler.running:
-            self._scheduler.start()
-            logger.info("Scheduler started (timezone=Asia/Shanghai)")
+        """启动调度器（多副本时先抢 Redis 分布式锁，只有持锁实例真正运行）。"""
+        if self._scheduler.running:
+            return
+        if not self._acquire_lock():
+            logger.warning(
+                "Scheduler 分布式锁未获取（另一实例持有），本实例跳过调度器启动；监控仍可通过 API 管理"
+            )
+            return
+        self._scheduler.start()
+        self._lock_acquired = True
+        self._start_lock_renewal()
+        logger.info("Scheduler started (timezone=Asia/Shanghai, instance=%s)", self._instance_id[:8])
 
     def shutdown(self, wait: bool = True) -> None:
-        """关闭调度器。
+        """关闭调度器并释放分布式锁。
 
         Args:
             wait: 是否等待正在执行的任务完成。
@@ -100,6 +117,81 @@ class SchedulerService:
         if self._scheduler.running:
             self._scheduler.shutdown(wait=wait)
             logger.info("Scheduler shutdown")
+        self._release_lock()
+
+    # -----------------------------------------------------------------------
+    # 分布式锁（Redis SET NX EX）
+    # -----------------------------------------------------------------------
+
+    def _redis_client(self) -> Any:
+        """创建同步 Redis 客户端（锁操作为微秒级，同步即可）。"""
+        import redis
+
+        return redis.Redis(
+            host=settings.redis_host,
+            port=settings.redis_port,
+            password=settings.redis_password or None,
+            db=settings.redis_db,
+            socket_connect_timeout=3,
+            socket_timeout=3,
+        )
+
+    def _acquire_lock(self) -> bool:
+        """尝试获取调度器锁。
+
+        Redis 不可用时退化：返回 True（按单实例处理，不阻塞调度器）。
+        """
+        if not settings.scheduler_lock_enabled:
+            return True
+        try:
+            client = self._redis_client()
+            try:
+                acquired = client.set(self._LOCK_KEY, self._instance_id, nx=True, ex=self._LOCK_TTL)
+                return bool(acquired)
+            finally:
+                client.close()
+        except Exception as exc:
+            logger.warning("Scheduler lock acquire failed (%s); 按单实例运行", exc)
+            return True
+
+    def _release_lock(self) -> None:
+        """释放锁（仅当锁的持有者是本实例，用 Lua 保证原子性）。"""
+        if not self._lock_acquired:
+            return
+        self._lock_acquired = False
+        if not settings.scheduler_lock_enabled:
+            return
+        try:
+            client = self._redis_client()
+            try:
+                # 原子删除：仅当 value 匹配本实例 ID
+                client.eval(
+                    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+                    1,
+                    self._LOCK_KEY,
+                    self._instance_id,
+                )
+            finally:
+                client.close()
+        except Exception as exc:
+            logger.warning("Scheduler lock release failed: %s", exc)
+
+    def _start_lock_renewal(self) -> None:
+        """后台线程定期续期锁，防止实例存活时锁过期被其他实例抢走。"""
+        def _renew() -> None:
+            while self._lock_acquired:
+                try:
+                    client = self._redis_client()
+                    try:
+                        client.expire(self._LOCK_KEY, self._LOCK_TTL)
+                    finally:
+                        client.close()
+                except Exception as exc:
+                    logger.warning("Scheduler lock renew failed: %s", exc)
+                time.sleep(self._LOCK_TTL / 2)
+
+        self._lock_thread = threading.Thread(target=_renew, name="scheduler-lock-renew", daemon=True)
+        self._lock_thread.start()
 
     # -----------------------------------------------------------------------
     # 监控任务管理
