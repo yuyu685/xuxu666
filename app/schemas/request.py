@@ -87,3 +87,9 @@ class MonitorRequest(BaseModel):
         description="通知渠道: feishu / dingtalk / email",
         examples=[["feishu", "dingtalk"]],
     )
+    priority: str = Field(
+        default="normal",
+        pattern=r"^(high|normal)$",
+        description="竞品重要度: high（高价值，建议高频率监控）/ normal",
+        examples=["normal"],
+    )

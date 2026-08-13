@@ -62,6 +62,13 @@ class MonitorJob(Base):
         default=lambda: settings.llm_primary_model,
         comment="监控任务使用的 LLM 模型",
     )
+    # R2.2 频率分层：高价值竞品可配更高频率
+    priority: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="normal",
+        comment="竞品重要度: high / normal",
+    )
     last_snapshot: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB,
         nullable=True,

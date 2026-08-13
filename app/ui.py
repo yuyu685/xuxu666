@@ -166,12 +166,31 @@ UI_HTML = r"""<!DOCTYPE html>
           <input type="checkbox" id="mon-channel-dingtalk" value="dingtalk"> 钉钉
         </label>
       </div>
+      <div class="form-group" style="min-width:180px">
+        <label>重要度（R2.2）</label>
+        <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;cursor:pointer">
+          <input type="checkbox" id="mon-priority"> 重要竞品（建议更高频率）
+        </label>
+        <div class="hint" id="mon-priority-hint"></div>
+      </div>
     </div>
     <button class="btn btn-primary" id="btn-add-monitor">&#10133; 创建监控</button>
     <div class="error-msg" id="mon-error"></div>
     <div id="monitor-list-wrap" style="margin-top:20px;display:none">
       <h3 style="font-size:15px;margin-bottom:8px">已配置的监控</h3>
       <ul class="report-list" id="monitor-list"></ul>
+    </div>
+    <div id="trajectory-wrap" style="margin-top:20px;display:none">
+      <h3 style="font-size:15px;margin-bottom:8px">📈 竞品变化轨迹</h3>
+      <div class="form-row">
+        <div class="form-group">
+          <label>选择竞品</label>
+          <select id="trajectory-comp">
+            <option value="">— 选择已监控的竞品 —</option>
+          </select>
+        </div>
+      </div>
+      <ul class="report-list" id="trajectory-list"></ul>
     </div>
   </div>
 
@@ -822,7 +841,17 @@ UI_HTML = r"""<!DOCTYPE html>
   $('mon-cron-preset').addEventListener('change', function() {
     $('mon-cron-custom').style.display = this.value === 'custom' ? '' : 'none';
   });
+  $('mon-priority').addEventListener('change', function() {
+    // 重要竞品：建议更高频率；若还在默认"每周一"，自动切到"每 6 小时"
+    if (this.checked && $('mon-cron-preset').value === '0 9 * * 1') {
+      $('mon-cron-preset').value = '0 */6 * * *';
+    }
+    $('mon-priority-hint').textContent = this.checked
+      ? '重要竞品：建议每 6 小时或每天监控，及时掌握变化'
+      : '';
+  });
   $('btn-add-comp').addEventListener('click', function() { addCompetitorRow('', ''); });
+  $('trajectory-comp').addEventListener('change', function() { loadTrajectory(this.value); });
   addCompetitorRow('', '');
   addCompetitorRow('', '');
   checkHealth();
@@ -831,6 +860,7 @@ UI_HTML = r"""<!DOCTYPE html>
   loadRunningTasks();
   loadFailedTasks();
   loadMonitors();
+  loadTrajectoryCompetitors();
   setInterval(checkHealth, 30000);
   setInterval(loadRunningTasks, 5000);  // 恢复/跟踪进行中任务
   setInterval(loadReports, 60000);      // 定时刷新历史报告列表
@@ -961,8 +991,10 @@ UI_HTML = r"""<!DOCTYPE html>
           var channels = (m.notify_channels || []).map(function(c) {
             return c === 'feishu' ? '飞书' : (c === 'dingtalk' ? '钉钉' : c);
           }).join('、');
+          var priorityBadge = m.priority === 'high'
+            ? '<span style="background:#fef2f2;color:var(--red);padding:1px 8px;border-radius:10px;font-size:12px">重要</span>' : '';
           return '<li class="report-item" style="cursor:default">' +
-            '<span class="title">' + escapeHtml(names) + '</span>' +
+            '<span class="title">' + escapeHtml(names) + ' ' + priorityBadge + '</span>' +
             '<span style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text-muted);flex-wrap:wrap">' +
               '<span>⏰ ' + escapeHtml(cronLabel(m.schedule)) + '</span>' +
               '<span>下次 ' + escapeHtml(fmtTime(m.next_run)) + '</span>' +
@@ -1007,7 +1039,12 @@ UI_HTML = r"""<!DOCTYPE html>
     btn.disabled = true;
     apiFetch(API + '/api/v1/monitor', {
       method: 'POST',
-      body: JSON.stringify({ competitors: competitors, schedule_cron: cron, notify_channels: channels })
+      body: JSON.stringify({
+        competitors: competitors,
+        schedule_cron: cron,
+        notify_channels: channels,
+        priority: $('mon-priority').checked ? 'high' : 'normal'
+      })
     })
     .then(function(r) {
       if (!r.ok) { return r.json().then(function(d) { throw new Error(d.detail || ('创建失败 HTTP ' + r.status)); }); }
@@ -1035,6 +1072,55 @@ UI_HTML = r"""<!DOCTYPE html>
       })
       .then(function() { toast('监控已删除', 'success'); loadMonitors(); })
       .catch(function(e) { toast('删除失败: ' + e.message, 'error'); });
+  }
+
+  // ====== 竞品变化轨迹（R2.3） ======
+  function loadTrajectoryCompetitors() {
+    apiFetch(API + '/api/v1/monitor')
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        var names = [];
+        (d.monitors || []).forEach(function(m) {
+          (m.competitors || []).forEach(function(c) {
+            if (names.indexOf(c) < 0) { names.push(c); }
+          });
+        });
+        var select = $('trajectory-comp');
+        var current = select.value;
+        select.innerHTML = '<option value="">— 选择已监控的竞品 —</option>' +
+          names.map(function(n) { return '<option value="' + escapeHtml(n) + '">' + escapeHtml(n) + '</option>'; }).join('');
+        select.value = current;
+        $('trajectory-wrap').style.display = names.length > 0 ? '' : 'none';
+        if (current) { loadTrajectory(current); }
+      })
+      .catch(function() {});
+  }
+
+  function loadTrajectory(competitor) {
+    var list = $('trajectory-list');
+    if (!competitor) { list.innerHTML = ''; return; }
+    apiFetch(API + '/api/v1/monitor/alerts?competitor=' + encodeURIComponent(competitor) + '&limit=30')
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        var alerts = d.alerts || [];
+        if (alerts.length === 0) {
+          list.innerHTML = '<li style="color:var(--text-muted)">暂无该竞品的变化记录</li>';
+          return;
+        }
+        var typeEmoji = { price_change: '💰', new_feature: '🆕', sentiment_shift: '💬', funding_event: '💸', unknown: 'ℹ️' };
+        var sevColor = { high: 'var(--red)', medium: '#d97706', low: 'var(--green)' };
+        var html = alerts.map(function(a) {
+          var emoji = typeEmoji[a.change_type] || 'ℹ️';
+          var color = sevColor[a.severity] || 'var(--text-muted)';
+          var time = new Date(a.created_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+          return '<li class="report-item" style="cursor:default">' +
+            '<span class="title" style="color:' + color + '">' + emoji + ' ' + escapeHtml(a.detail) + '</span>' +
+            '<span class="time">' + time + '</span>' +
+          '</li>';
+        }).join('');
+        list.innerHTML = html;
+      })
+      .catch(function() { list.innerHTML = '<li style="color:var(--red)">加载失败</li>'; });
   }
 
   console.log('CompetitorRadar UI ready');

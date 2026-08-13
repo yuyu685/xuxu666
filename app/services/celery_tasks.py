@@ -93,11 +93,17 @@ def run_monitor_task(self, config: dict) -> dict:
         changes = SchedulerService._detect_changes(current_data, previous_data)
 
         if changes:
+            # R2.1：用轻量 LLM 生成"影响判断 + 建议动作"，随通知推送
+            from app.services.change_advice import generate_change_advice
+
+            advice = await generate_change_advice(changes, cfg.focus)
+
             await SchedulerService._save_alerts(cfg.job_id, changes)
             await SchedulerService._send_notifications(
                 config=cfg,
                 changes=changes,
                 job_id=cfg.job_id,
+                advice=advice,
             )
             logger.info("Monitor %s: %d change(s) detected & notified", cfg.job_id, len(changes))
         else:

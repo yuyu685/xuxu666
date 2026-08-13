@@ -42,6 +42,8 @@ class MonitorConfig(BaseModel):
     focus: str = "变化监控"
     # 默认用配置的主模型（不要硬编码 gpt-* —— 部署环境未必配了 OpenAI key）
     model_name: str = Field(default_factory=lambda: settings.llm_primary_model)
+    # R2.2 频率分层：high = 高价值竞品，建议更高频率
+    priority: str = "normal"
     created_at: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
@@ -202,6 +204,7 @@ class SchedulerService:
                 notify_channels=row.notify_channels or [],
                 focus=row.focus or "变化监控",
                 model_name=row.model_name or settings.llm_primary_model,
+                priority=row.priority or "normal",
             )
             try:
                 self._register_job(config)  # replace_existing=True 处理新增与更新
@@ -420,6 +423,7 @@ class SchedulerService:
                 "next_run": str(job.next_run_time) if job else None,
                 "trigger": str(job.trigger) if job else row.schedule_cron,
                 "last_run_at": row.last_run_at.isoformat() if row.last_run_at else None,
+                "priority": row.priority or "normal",
             })
         return monitors
 
@@ -443,6 +447,7 @@ class SchedulerService:
                 notify_channels=config.notify_channels,
                 focus=config.focus,
                 model_name=config.model_name,
+                priority=config.priority,
             )
             session.add(job)
             await session.commit()
@@ -778,13 +783,15 @@ class SchedulerService:
         config: MonitorConfig,
         changes: list[dict[str, Any]],
         job_id: str,
+        advice: str = "",
     ) -> None:
-        """向配置的通知渠道推送变化摘要（静态方法，供 Celery worker 调用）。
+        """向配置的通知渠道推送变化摘要（可选附带行动建议，R2.1）。
 
         Args:
             config: 监控配置。
             changes: 检测到的变化列表。
             job_id: 监控任务 ID。
+            advice: 可选，LLM 生成的"影响判断 + 建议动作"。
         """
         if not changes:
             return
@@ -801,9 +808,14 @@ class SchedulerService:
         summary = (
             f"## 📡 竞品监控警报\n\n"
             f"检测到 **{len(changes)}** 项关键变化:\n\n"
-            + "\n\n".join(change_lines) +
-            f"\n\n---\n*监控任务: {job_id} | {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}*"
+            + "\n\n".join(change_lines)
         )
+
+        # R2.1：附上行动建议（若有）
+        if advice:
+            summary += f"\n\n## 💡 行动建议\n{advice}"
+
+        summary += f"\n\n---\n*监控任务: {job_id} | {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}*"
 
         # 飞书通知
         if "feishu" in config.notify_channels and settings.feishu_webhook_url:

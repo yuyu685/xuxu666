@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from app.schemas.request import MonitorRequest
 from app.services.scheduler_service import MonitorConfig, SchedulerService
@@ -56,6 +56,7 @@ async def create_monitor(body: MonitorRequest) -> dict:
         competitors=[c.model_dump() for c in body.competitors],
         schedule_cron=body.schedule_cron,
         notify_channels=body.notify_channels,
+        priority=body.priority,
     )
 
     try:
@@ -87,17 +88,17 @@ async def list_monitors() -> dict:
 @router.get("/monitor/alerts")
 async def list_monitor_alerts(
     limit: int = 50,
+    competitor: str | None = Query(default=None, description="按竞品名过滤（R2.3 变化轨迹）"),
 ) -> dict:
-    """列出最近的监控警报。
+    """列出最近的监控警报（支持按竞品过滤，形成单竞品的变化轨迹）。
 
     Args:
         limit: 返回的警报数量上限。
+        competitor: 可选，只返回该竞品的变化记录。
 
     Returns:
         dict: {"alerts": [...], "count": N}
     """
-    from uuid import UUID
-
     from app.database import async_session_factory
     from app.models.monitor_alert import MonitorAlert
     from sqlalchemy import select
@@ -108,6 +109,13 @@ async def list_monitor_alerts(
             .order_by(MonitorAlert.created_at.desc())
             .limit(limit)
         )
+        if competitor:
+            stmt = (
+                select(MonitorAlert)
+                .where(MonitorAlert.competitor_name == competitor)
+                .order_by(MonitorAlert.created_at.desc())
+                .limit(limit)
+            )
         result = await session.execute(stmt)
         alerts = result.scalars().all()
 
