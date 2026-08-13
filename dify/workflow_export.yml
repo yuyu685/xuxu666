@@ -1,23 +1,3 @@
-# =============================================================================
-# CompetitorRadar — Dify 对话工作流定义（完整版）
-# =============================================================================
-# 导入方式: Dify 控制台 → 工作室 → 导入 DSL
-# 适配 Dify 1.0+ 版本（已在 1.16.1 验证导入）
-#
-# 工作流流程:
-#   用户输入 → 意图识别 → 按意图路由:
-#     - analyze: 参数提取 → URL确认 → 调 analyze API → 保存task_id → 回复
-#     - check_status: 查任务进度（completed 时保存 report_id）
-#     - get_report: 拉取报告详情
-#     - list_reports: 列出历史报告
-#     - unknown: 引导提示
-#
-# 注意:
-#   - 对话变量引用用 {{#conversation.<name>#}}（不是 conversation_variables.<id>）
-#   - HTTP 节点需 X-API-Key 头（对应 .env 的 API_AUTH_KEY）
-#   - LLM 节点模型需在 Dify 控制台配置
-# =============================================================================
-
 app:
   description: CompetitorRadar 智能竞品分析助手 — 对话式竞品分析入口
   icon: 🔍
@@ -25,740 +5,809 @@ app:
   mode: advanced-chat
   name: CompetitorRadar
   use_icon_as_answer_icon: false
-
 kind: app
 version: 0.5.0
-
-# ---------------------------------------------------------------------------
-# 工作流图
-# ---------------------------------------------------------------------------
 workflow:
   conversation_variables:
-    - id: cv_last_task_id
-      name: last_task_id
-      value_type: string
-      value: ""
-      selector: [conversation, last_task_id]
-    - id: cv_last_report_id
-      name: last_report_id
-      value_type: string
-      value: ""
-      selector: [conversation, last_report_id]
-
-  # 运行时环境变量（从 Dify 环境变量注入）
+  - id: 6cf8cdda-eadd-4970-800c-7f160e8e56c7
+    name: last_task_id
+    value_type: string
+    value: ''
+    selector:
+    - conversation
+    - last_task_id
+  - id: 7ed0b67d-5b20-49fd-8ff8-91dd4304ef05
+    name: last_report_id
+    value_type: string
+    value: ''
+    selector:
+    - conversation
+    - last_report_id
   environment_variables:
-    - id: fastapi_base_url
-      name: FASTAPI_BASE_URL
-      value_type: string
-      description: CompetitorRadar FastAPI 服务地址（Docker 网络内用容器名 competitor-radar-api）
-      value: http://competitor-radar-api:8000
-    - id: fastapi_timeout
-      name: FASTAPI_TIMEOUT
-      value_type: number
-      value: 300
-      description: FastAPI 请求超时时间（秒）
-    - id: api_key
-      name: API_KEY
-      value_type: string
-      description: CompetitorRadar 的 X-API-Key（对应 .env 的 API_AUTH_KEY），导入后必须在 Dify 环境变量中填入
-      value: ""
-
-  # 节点定义
+  - id: fastapi_base_url
+    name: FASTAPI_BASE_URL
+    value_type: string
+    description: CompetitorRadar FastAPI 服务地址（Docker 网络内用容器名 competitor-radar-api）
+    value: http://competitor-radar-api:8000
+  - id: fastapi_timeout
+    name: FASTAPI_TIMEOUT
+    value_type: number
+    value: 300
+    description: FastAPI 请求超时时间（秒）
+  - id: api_key
+    name: API_KEY
+    value_type: string
+    description: CompetitorRadar 的 X-API-Key（对应 .env 的 API_AUTH_KEY），导入后必须在 Dify 环境变量中填入
+    value: ''
   graph:
     nodes:
-      # =======================================================================
-      # 节点 1: 开始 — 接收用户输入
-      # =======================================================================
-      - id: start
+    - id: start
+      type: start
+      position:
+        x: 400
+        y: 50
+      data:
+        title: 开始
+        desc: 用户输入分析需求
+        variables:
+        - variable: user_query
+          label: 用户输入
+          type: paragraph
+          required: true
+          max_length: 2000
         type: start
-        position: { x: 400, y: 50 }
-        data:
-          title: 开始
-          desc: 用户输入分析需求
-          variables:
-            - variable: user_query
-              label: 用户输入
-              type: paragraph
-              required: true
-              max_length: 2000
-
-      # =======================================================================
-      # 节点 2: 意图识别
-      # =======================================================================
-      - id: intent_recognition
-        type: llm
-        position: { x: 400, y: 200 }
-        data:
-          title: 意图识别
-          desc: 判断用户是想做分析、查进度、还是看报告
-          model:
-            provider: openai
-            name: gpt-4o-mini
-            mode: chat
-            completion_params:
-              temperature: 0.1
-              max_tokens: 200
-          prompt_template:
-            - role: system
-              text: |
-                你是一个意图分类器。根据用户输入，输出以下 JSON：
-                {
-                  "intent": "analyze | check_status | list_reports | get_report | unknown",
-                  "reason": "一句话说明判断依据"
-                }
-
-                意图说明：
-                - analyze: 用户想进行新的竞品分析（提到了竞品名称或分析请求）
-                - check_status: 用户想查询某个任务的进度
-                - list_reports: 用户想查看历史报告列表
-                - get_report: 用户想查看某份具体报告
-                - unknown: 无法判断意图
-            - role: user
-              text: "{{#start.user_query#}}"
-          output_schema:
-            type: object
-            properties:
-              intent: { type: string, enum: [analyze, check_status, list_reports, get_report, unknown] }
-              reason: { type: string }
-          memory:
-            window:
-              enabled: true
-              size: 5
-
-      # =======================================================================
-      # 意图路由（if-else 链）
-      # =======================================================================
-      - id: route_intent_analyze
-        type: if-else
-        position: { x: 400, y: 380 }
-        data:
-          title: 意图=分析？
-          conditions:
-            - variable: "{{#intent_recognition.output.intent#}}"
-              comparison_operator: is
-              value: analyze
-
-      - id: route_intent_status
-        type: if-else
-        position: { x: 700, y: 380 }
-        data:
-          title: 意图=查进度？
-          conditions:
-            - variable: "{{#intent_recognition.output.intent#}}"
-              comparison_operator: is
-              value: check_status
-
-      - id: route_intent_report
-        type: if-else
-        position: { x: 1000, y: 380 }
-        data:
-          title: 意图=看报告？
-          conditions:
-            - variable: "{{#intent_recognition.output.intent#}}"
-              comparison_operator: is
-              value: get_report
-
-      - id: route_intent_list
-        type: if-else
-        position: { x: 1300, y: 380 }
-        data:
-          title: 意图=列报告？
-          conditions:
-            - variable: "{{#intent_recognition.output.intent#}}"
-              comparison_operator: is
-              value: list_reports
-
-      - id: unknown_intent
-        type: answer
-        position: { x: 1300, y: 560 }
-        data:
-          title: 无法理解
-          answer: |
-            我没完全理解你的意图 😅 你可以这样说：
-            - **分析竞品**：`分析 Notion 和 Airtable`（或"对比 Figma 和 Canva"）
-            - **查询进度**：`查询进度`（分析启动后）
-            - **查看报告**：`查看报告`（分析完成后）
-            - **列出报告**：`列出报告`
-
-      # =======================================================================
-      # 节点: 参数提取
-      # =======================================================================
-      - id: parameter_extraction
-        type: llm
-        position: { x: 400, y: 560 }
-        data:
-          title: 参数提取
-          desc: 从对话中提取竞品名称、URL、分析重点
-          model:
-            provider: openai
-            name: gpt-4o-mini
-            mode: chat
-            completion_params:
-              temperature: 0.1
-              max_tokens: 500
-          prompt_template:
-            - role: system
-              text: |
-                从用户输入中提取竞品分析参数。输出 JSON。
-
-                已知竞品 URL 映射（可据此推断 URL）：
-                - Notion: https://www.notion.so
-                - Airtable: https://airtable.com
-                - Monday: https://monday.com
-                - ClickUp: https://clickup.com
-                - Asana: https://asana.com
-                - Trello: https://trello.com
-                - Linear: https://linear.app
-                - Jira: https://www.atlassian.com/software/jira
-                - Confluence: https://www.atlassian.com/software/confluence
-                - Slack: https://slack.com
-                - Teams: https://www.microsoft.com/microsoft-teams
-                - Zoom: https://zoom.us
-                - Figma: https://www.figma.com
-                - Canva: https://www.canva.com
-
-                如果用户只给了竞品名称没有 URL，尝试从已知映射中查找。
-                如果找不到 URL，标注 need_url_confirmation: true。
-
-                输出 JSON 结构：
-                {
-                  "competitors": [{"name": "竞品名", "url": "URL"}],
-                  "focus": "分析重点，默认'全方位分析'",
-                  "model": "deepseek-v4-flash",
-                  "need_url_confirmation": false,
-                  "missing_info": "如有缺失信息，在此说明"
-                }
-            - role: user
-              text: "{{#start.user_query#}}"
-          output_schema:
-            type: object
-            properties:
-              competitors:
-                type: array
-                items:
-                  type: object
-                  properties:
-                    name: { type: string }
-                    url: { type: string }
-              focus: { type: string }
-              model: { type: string, enum: [gpt-4o, gpt-4o-mini, deepseek-chat, deepseek-v4-flash, qwen-max, qwen-plus, qwen3.8-max] }
-              need_url_confirmation: { type: boolean }
-              missing_info: { type: string }
-            required: [competitors, focus]
-          memory:
-            window:
-              enabled: true
-              size: 5
-
-      # =======================================================================
-      # URL 确认检查
-      # =======================================================================
-      - id: url_check
-        type: if-else
-        position: { x: 400, y: 740 }
-        data:
-          title: URL 是否完整？
-          desc: 检查是否需要向用户确认 URL
-          conditions:
-            - variable: "{{#parameter_extraction.output.need_url_confirmation#}}"
-              comparison_operator: is
-              value: true
-
-      - id: ask_url_confirmation
-        type: answer
-        position: { x: 100, y: 900 }
-        data:
-          title: 确认 URL
-          answer: |
-            我在已知库中没找到以下竞品的 URL，请补充：
-
-            {{#parameter_extraction.output.missing_info#}}
-
-            请用格式：`竞品名: https://...` 提供 URL 后继续。
-
-      # =======================================================================
-      # 触发分析 API
-      # =======================================================================
-      - id: call_analyze_api
-        type: http-request
-        position: { x: 650, y: 900 }
-        data:
-          title: 触发分析
-          method: post
-          url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/analyze"
-          authorization:
-            type: no-auth
-          headers: "Content-Type: application/json\nX-API-Key: {{#env.API_KEY#}}"
-          body:
-            type: json
-            data: |
-              {
-                "competitors": {{#parameter_extraction.output.competitors#}},
-                "focus": "{{#parameter_extraction.output.focus#}}",
-                "model": "{{#parameter_extraction.output.model#}}"
-              }
-          timeout:
-            connect: 10
-            read: "{{#env.FASTAPI_TIMEOUT#}}"
-            write: 30
-          error_handle_mode: terminated
-
-      - id: check_api_response
-        type: if-else
-        position: { x: 650, y: 1080 }
-        data:
-          title: API 调用成功？
-          conditions:
-            - variable: "{{#call_analyze_api.status_code#}}"
-              comparison_operator: in
-              value: [200, 201]
-
-      - id: assign_task_id
-        type: assigner
-        position: { x: 650, y: 1260 }
-        data:
-          title: 保存任务ID
-          desc: 把返回的 task_id 存入对话变量
-          type: assigner
-          assigned_variable_selector: [conversation, last_task_id]
-          input_variable_selector: [call_analyze_api, body, task_id]
-          write_mode: over-write
-
-      - id: analysis_started
-        type: answer
-        position: { x: 650, y: 1440 }
-        data:
-          title: 分析已启动
-          answer: |
-            ✅ 竞品分析任务已启动！
-
-            📋 **任务 ID**: `{{#call_analyze_api.body.task_id#}}`
-            📊 **竞品数量**: {{#parameter_extraction.output.competitors.length#}}
-            🎯 **分析重点**: {{#parameter_extraction.output.focus#}}
-            🤖 **模型**: {{#parameter_extraction.output.model#}}
-
-            我正在为你采集竞品数据并进行深度分析，预计需要 2-5 分钟。
-
-            你可以输入「**查询进度**」查看分析状态。
-
-      - id: api_error
-        type: answer
-        position: { x: 1000, y: 1080 }
-        data:
-          title: 服务异常
-          answer: |
-            ❌ 分析服务暂时不可用。
-
-            错误代码: `{{#call_analyze_api.status_code#}}`
-            错误信息: {{#call_analyze_api.body#}}
-
-            可能原因：
-            - CompetitorRadar 服务未启动
-            - API Key 配置错误（检查 Dify 环境变量 API_KEY）
-            - 网络连接问题
-
-      # =======================================================================
-      # 查进度路径
-      # =======================================================================
-      - id: check_task_exists
-        type: if-else
-        position: { x: 700, y: 560 }
-        data:
-          title: 有任务记录？
-          conditions:
-            - variable: "{{#conversation.last_task_id#}}"
-              comparison_operator: not empty
-
-      - id: no_task_fallback
-        type: answer
-        position: { x: 700, y: 740 }
-        data:
-          title: 无任务提示
-          answer: |
-            ⚠️ 还没有分析任务记录。
-
-            请先输入「**分析 竞品A 和 竞品B**」开始一次竞品分析。
-
-      - id: check_status
-        type: http-request
-        position: { x: 700, y: 920 }
-        data:
-          title: 查询分析进度
-          method: get
-          url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/analyze/{{#conversation.last_task_id#}}"
-          authorization:
-            type: no-auth
-          headers: "X-API-Key: {{#env.API_KEY#}}"
-          timeout:
-            connect: 5
-            read: 15
-            write: 5
-          error_handle_mode: terminated
-
-      - id: status_completed_check
-        type: if-else
-        position: { x: 700, y: 1100 }
-        data:
-          title: 分析已完成？
-          conditions:
-            - variable: "{{#check_status.body.status#}}"
-              comparison_operator: is
-              value: completed
-
-      - id: assign_report_id
-        type: assigner
-        position: { x: 700, y: 1280 }
-        data:
-          title: 保存报告ID
-          desc: 分析完成后把 report_id 存入对话变量
-          type: assigner
-          assigned_variable_selector: [conversation, last_report_id]
-          input_variable_selector: [check_status, body, report_id]
-          write_mode: over-write
-
-      - id: format_progress
-        type: llm
-        position: { x: 700, y: 1460 }
-        data:
-          title: 格式化进度
-          desc: 将进度数据转化为友好的中文回复
-          model:
-            provider: openai
-            name: gpt-4o-mini
-            mode: chat
-            completion_params:
-              temperature: 0.3
-              max_tokens: 400
-          prompt_template:
-            - role: system
-              text: |
-                你是进度汇报助手。根据任务状态生成友好的中文回复。
-
-                规则：
-                - status=pending: "排队中，马上开始..."
-                - status=running, progress<50: "正在采集竞品数据...（{progress}%）"
-                - status=running, progress>=50: "数据分析中...（{progress}%）"
-                - status=completed: "✅ 分析完成！报告 ID: {report_id}"
-                - status=failed: "❌ 分析失败: {error}"
-
-                如果是 completed 且有 report_id，提醒用户可以输入「查看报告」看详情。
-            - role: user
-              text: |
-                status: {{#check_status.body.status#}}
-                progress: {{#check_status.body.progress#}}
-                report_id: {{#check_status.body.report_id#}}
-                error: {{#check_status.body.error#}}
-          memory:
-            window:
-              enabled: true
-              size: 3
-
-      # =======================================================================
-      # 查看报告路径
-      # =======================================================================
-      - id: check_report_exists
-        type: if-else
-        position: { x: 1000, y: 560 }
-        data:
-          title: 有报告记录？
-          conditions:
-            - variable: "{{#conversation.last_report_id#}}"
-              comparison_operator: not empty
-
-      - id: no_report_fallback
-        type: answer
-        position: { x: 1000, y: 740 }
-        data:
-          title: 无报告提示
-          answer: |
-            ⚠️ 还没有可查看的报告。
-
-            请先完成一次分析（输入「**分析 竞品A 和 竞品B**」），
-            或输入「**列出报告**」查看历史报告列表。
-
-      - id: get_report_detail
-        type: http-request
-        position: { x: 1000, y: 920 }
-        data:
-          title: 获取报告
-          method: get
-          url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/reports/{{#conversation.last_report_id#}}"
-          authorization:
-            type: no-auth
-          headers: "X-API-Key: {{#env.API_KEY#}}"
-          timeout:
-            connect: 5
-            read: 30
-            write: 5
-          error_handle_mode: terminated
-
-      - id: format_report_output
-        type: llm
-        position: { x: 1000, y: 1100 }
-        data:
-          title: 格式化报告
-          desc: 生成报告摘要和可操作建议
-          model:
-            provider: openai
-            name: gpt-4o-mini
-            mode: chat
-            completion_params:
-              temperature: 0.3
-              max_tokens: 1000
-          prompt_template:
-            - role: system
-              text: |
-                你是报告摘要生成器。将完整报告精简为 3 个核心发现 + TOP 3 行动建议。
-
-                输出格式（Markdown）：
-                ## 📊 核心发现
-                1. **{发现1}** — 一句话
-                2. **{发现2}** — 一句话
-                3. **{发现3}** — 一句话
-
-                ## 📌 TOP 3 行动建议
-                1. **P1**: {行动}（投入: {effort} | 效果: {impact}）
-                2. **P2**: {行动}（投入: {effort} | 效果: {impact}）
-                3. **P3**: {行动}（投入: {effort} | 效果: {impact}）
-
-                报告链接请在 Dify 中直接查看完整报告。
-            - role: user
-              text: |
-                报告标题: {{#get_report_detail.body.title#}}
-                分析概览: {{#get_report_detail.body.structured_data.overview#}}
-                行动建议: {{#get_report_detail.body.structured_data.action_items#}}
-
-                （以上数据来自结构化分析结果 JSON）
-          memory:
-            window:
-              enabled: true
-              size: 3
-
-      # =======================================================================
-      # 列出报告路径
-      # =======================================================================
-      - id: list_reports_http
-        type: http-request
-        position: { x: 1300, y: 560 }
-        data:
-          title: 列出报告
-          method: get
-          url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/reports?page=1&page_size=5"
-          authorization:
-            type: no-auth
-          headers: "X-API-Key: {{#env.API_KEY#}}"
-          timeout:
-            connect: 5
-            read: 15
-            write: 5
-          error_handle_mode: terminated
-
-      - id: format_reports_list
-        type: llm
-        position: { x: 1300, y: 740 }
-        data:
-          title: 格式化报告列表
-          desc: 把历史报告列表转为友好的中文回复
-          model:
-            provider: openai
-            name: gpt-4o-mini
-            mode: chat
-            completion_params:
-              temperature: 0.3
-              max_tokens: 500
-          prompt_template:
-            - role: system
-              text: |
-                你是报告列表整理助手。把历史报告列表输出为友好的 Markdown：
-
-                ## 📄 历史报告（共 {total} 份）
-                1. **{title}** — {created_at}
-
-                如果列表为空，回复"暂无历史报告，先发起一次分析吧"。
-                提醒用户可以输入「查看报告」查看最新一份。
-            - role: user
-              text: |
-                报告列表: {{#list_reports_http.body#}}
-          memory:
-            window:
-              enabled: true
-              size: 3
-
-      # =======================================================================
-      # 结束
-      # =======================================================================
-      - id: end
-        type: end
-        position: { x: 400, y: 1800 }
-        data:
-          title: 结束
-          outputs:
-            - variable: result
+    - id: intent_recognition
+      type: llm
+      position:
+        x: 400
+        y: 200
+      data:
+        title: 意图识别
+        desc: 判断用户是想做分析、查进度、还是看报告
+        model:
+          provider: openai
+          name: gpt-4o-mini
+          mode: chat
+          completion_params:
+            temperature: 0.1
+            max_tokens: 200
+        prompt_template:
+        - role: system
+          text: "你是一个意图分类器。根据用户输入，输出以下 JSON：\n{\n  \"intent\": \"analyze | check_status\
+            \ | list_reports | get_report | unknown\",\n  \"reason\": \"一句话说明判断依据\"\
+            \n}\n\n意图说明：\n- analyze: 用户想进行新的竞品分析（提到了竞品名称或分析请求）\n- check_status: 用户想查询某个任务的进度\n\
+            - list_reports: 用户想查看历史报告列表\n- get_report: 用户想查看某份具体报告\n- unknown: 无法判断意图\n"
+        - role: user
+          text: '{{#start.user_query#}}'
+        output_schema:
+          type: object
+          properties:
+            intent:
               type: string
+              enum:
+              - analyze
+              - check_status
+              - list_reports
+              - get_report
+              - unknown
+            reason:
+              type: string
+        memory:
+          window:
+            enabled: true
+            size: 5
+        type: llm
+    - id: route_intent_analyze
+      type: if-else
+      position:
+        x: 400
+        y: 380
+      data:
+        title: 意图=分析？
+        conditions:
+        - variable: '{{#intent_recognition.output.intent#}}'
+          comparison_operator: is
+          value: analyze
+        type: if-else
+    - id: route_intent_status
+      type: if-else
+      position:
+        x: 700
+        y: 380
+      data:
+        title: 意图=查进度？
+        conditions:
+        - variable: '{{#intent_recognition.output.intent#}}'
+          comparison_operator: is
+          value: check_status
+        type: if-else
+    - id: route_intent_report
+      type: if-else
+      position:
+        x: 1000
+        y: 380
+      data:
+        title: 意图=看报告？
+        conditions:
+        - variable: '{{#intent_recognition.output.intent#}}'
+          comparison_operator: is
+          value: get_report
+        type: if-else
+    - id: route_intent_list
+      type: if-else
+      position:
+        x: 1300
+        y: 380
+      data:
+        title: 意图=列报告？
+        conditions:
+        - variable: '{{#intent_recognition.output.intent#}}'
+          comparison_operator: is
+          value: list_reports
+        type: if-else
+    - id: unknown_intent
+      type: answer
+      position:
+        x: 1300
+        y: 560
+      data:
+        title: 无法理解
+        answer: '我没完全理解你的意图 😅 你可以这样说：
 
-    # =======================================================================
-    # 边 — 完整接线
-    # =======================================================================
+          - **分析竞品**：`分析 Notion 和 Airtable`（或"对比 Figma 和 Canva"）
+
+          - **查询进度**：`查询进度`（分析启动后）
+
+          - **查看报告**：`查看报告`（分析完成后）
+
+          - **列出报告**：`列出报告`
+
+          '
+        type: answer
+    - id: parameter_extraction
+      type: llm
+      position:
+        x: 400
+        y: 560
+      data:
+        title: 参数提取
+        desc: 从对话中提取竞品名称、URL、分析重点
+        model:
+          provider: openai
+          name: gpt-4o-mini
+          mode: chat
+          completion_params:
+            temperature: 0.1
+            max_tokens: 500
+        prompt_template:
+        - role: system
+          text: "从用户输入中提取竞品分析参数。输出 JSON。\n\n已知竞品 URL 映射（可据此推断 URL）：\n- Notion: https://www.notion.so\n\
+            - Airtable: https://airtable.com\n- Monday: https://monday.com\n- ClickUp:\
+            \ https://clickup.com\n- Asana: https://asana.com\n- Trello: https://trello.com\n\
+            - Linear: https://linear.app\n- Jira: https://www.atlassian.com/software/jira\n\
+            - Confluence: https://www.atlassian.com/software/confluence\n- Slack:\
+            \ https://slack.com\n- Teams: https://www.microsoft.com/microsoft-teams\n\
+            - Zoom: https://zoom.us\n- Figma: https://www.figma.com\n- Canva: https://www.canva.com\n\
+            \n如果用户只给了竞品名称没有 URL，尝试从已知映射中查找。\n如果找不到 URL，标注 need_url_confirmation: true。\n\
+            \n输出 JSON 结构：\n{\n  \"competitors\": [{\"name\": \"竞品名\", \"url\": \"\
+            URL\"}],\n  \"focus\": \"分析重点，默认'全方位分析'\",\n  \"model\": \"deepseek-v4-flash\"\
+            ,\n  \"need_url_confirmation\": false,\n  \"missing_info\": \"如有缺失信息，在此说明\"\
+            \n}\n"
+        - role: user
+          text: '{{#start.user_query#}}'
+        output_schema:
+          type: object
+          properties:
+            competitors:
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  url:
+                    type: string
+            focus:
+              type: string
+            model:
+              type: string
+              enum:
+              - gpt-4o
+              - gpt-4o-mini
+              - deepseek-chat
+              - deepseek-v4-flash
+              - qwen-max
+              - qwen-plus
+              - qwen3.8-max
+            need_url_confirmation:
+              type: boolean
+            missing_info:
+              type: string
+          required:
+          - competitors
+          - focus
+        memory:
+          window:
+            enabled: true
+            size: 5
+        type: llm
+    - id: url_check
+      type: if-else
+      position:
+        x: 400
+        y: 740
+      data:
+        title: URL 是否完整？
+        desc: 检查是否需要向用户确认 URL
+        conditions:
+        - variable: '{{#parameter_extraction.output.need_url_confirmation#}}'
+          comparison_operator: is
+          value: true
+        type: if-else
+    - id: ask_url_confirmation
+      type: answer
+      position:
+        x: 100
+        y: 900
+      data:
+        title: 确认 URL
+        answer: '我在已知库中没找到以下竞品的 URL，请补充：
+
+
+          {{#parameter_extraction.output.missing_info#}}
+
+
+          请用格式：`竞品名: https://...` 提供 URL 后继续。
+
+          '
+        type: answer
+    - id: call_analyze_api
+      type: http-request
+      position:
+        x: 650
+        y: 900
+      data:
+        title: 触发分析
+        method: post
+        url: '{{#env.FASTAPI_BASE_URL#}}/api/v1/analyze'
+        authorization:
+          type: no-auth
+        headers: 'Content-Type: application/json
+
+          X-API-Key: {{#env.API_KEY#}}'
+        body:
+          type: json
+          data: "{\n  \"competitors\": {{#parameter_extraction.output.competitors#}},\n\
+            \  \"focus\": \"{{#parameter_extraction.output.focus#}}\",\n  \"model\"\
+            : \"{{#parameter_extraction.output.model#}}\"\n}\n"
+        timeout:
+          connect: 10
+          read: '{{#env.FASTAPI_TIMEOUT#}}'
+          write: 30
+        error_handle_mode: terminated
+        type: http-request
+    - id: check_api_response
+      type: if-else
+      position:
+        x: 650
+        y: 1080
+      data:
+        title: API 调用成功？
+        conditions:
+        - variable: '{{#call_analyze_api.status_code#}}'
+          comparison_operator: in
+          value:
+          - 200
+          - 201
+        type: if-else
+    - id: assign_task_id
+      type: assigner
+      position:
+        x: 650
+        y: 1260
+      data:
+        title: 保存任务ID
+        desc: 把返回的 task_id 存入对话变量
+        type: assigner
+        assigned_variable_selector:
+        - conversation
+        - last_task_id
+        input_variable_selector:
+        - call_analyze_api
+        - body
+        - task_id
+        write_mode: over-write
+    - id: analysis_started
+      type: answer
+      position:
+        x: 650
+        y: 1440
+      data:
+        title: 分析已启动
+        answer: '✅ 竞品分析任务已启动！
+
+
+          📋 **任务 ID**: `{{#call_analyze_api.body.task_id#}}`
+
+          📊 **竞品数量**: {{#parameter_extraction.output.competitors.length#}}
+
+          🎯 **分析重点**: {{#parameter_extraction.output.focus#}}
+
+          🤖 **模型**: {{#parameter_extraction.output.model#}}
+
+
+          我正在为你采集竞品数据并进行深度分析，预计需要 2-5 分钟。
+
+
+          你可以输入「**查询进度**」查看分析状态。
+
+          '
+        type: answer
+    - id: api_error
+      type: answer
+      position:
+        x: 1000
+        y: 1080
+      data:
+        title: 服务异常
+        answer: '❌ 分析服务暂时不可用。
+
+
+          错误代码: `{{#call_analyze_api.status_code#}}`
+
+          错误信息: {{#call_analyze_api.body#}}
+
+
+          可能原因：
+
+          - CompetitorRadar 服务未启动
+
+          - API Key 配置错误（检查 Dify 环境变量 API_KEY）
+
+          - 网络连接问题
+
+          '
+        type: answer
+    - id: check_task_exists
+      type: if-else
+      position:
+        x: 700
+        y: 560
+      data:
+        title: 有任务记录？
+        conditions:
+        - variable: '{{#conversation.last_task_id#}}'
+          comparison_operator: not empty
+        type: if-else
+    - id: no_task_fallback
+      type: answer
+      position:
+        x: 700
+        y: 740
+      data:
+        title: 无任务提示
+        answer: '⚠️ 还没有分析任务记录。
+
+
+          请先输入「**分析 竞品A 和 竞品B**」开始一次竞品分析。
+
+          '
+        type: answer
+    - id: check_status
+      type: http-request
+      position:
+        x: 700
+        y: 920
+      data:
+        title: 查询分析进度
+        method: get
+        url: '{{#env.FASTAPI_BASE_URL#}}/api/v1/analyze/{{#conversation.last_task_id#}}'
+        authorization:
+          type: no-auth
+        headers: 'X-API-Key: {{#env.API_KEY#}}'
+        timeout:
+          connect: 5
+          read: 15
+          write: 5
+        error_handle_mode: terminated
+        type: http-request
+    - id: status_completed_check
+      type: if-else
+      position:
+        x: 700
+        y: 1100
+      data:
+        title: 分析已完成？
+        conditions:
+        - variable: '{{#check_status.body.status#}}'
+          comparison_operator: is
+          value: completed
+        type: if-else
+    - id: assign_report_id
+      type: assigner
+      position:
+        x: 700
+        y: 1280
+      data:
+        title: 保存报告ID
+        desc: 分析完成后把 report_id 存入对话变量
+        type: assigner
+        assigned_variable_selector:
+        - conversation
+        - last_report_id
+        input_variable_selector:
+        - check_status
+        - body
+        - report_id
+        write_mode: over-write
+    - id: format_progress
+      type: llm
+      position:
+        x: 700
+        y: 1460
+      data:
+        title: 格式化进度
+        desc: 将进度数据转化为友好的中文回复
+        model:
+          provider: openai
+          name: gpt-4o-mini
+          mode: chat
+          completion_params:
+            temperature: 0.3
+            max_tokens: 400
+        prompt_template:
+        - role: system
+          text: '你是进度汇报助手。根据任务状态生成友好的中文回复。
+
+
+            规则：
+
+            - status=pending: "排队中，马上开始..."
+
+            - status=running, progress<50: "正在采集竞品数据...（{progress}%）"
+
+            - status=running, progress>=50: "数据分析中...（{progress}%）"
+
+            - status=completed: "✅ 分析完成！报告 ID: {report_id}"
+
+            - status=failed: "❌ 分析失败: {error}"
+
+
+            如果是 completed 且有 report_id，提醒用户可以输入「查看报告」看详情。
+
+            '
+        - role: user
+          text: 'status: {{#check_status.body.status#}}
+
+            progress: {{#check_status.body.progress#}}
+
+            report_id: {{#check_status.body.report_id#}}
+
+            error: {{#check_status.body.error#}}
+
+            '
+        memory:
+          window:
+            enabled: true
+            size: 3
+        type: llm
+    - id: check_report_exists
+      type: if-else
+      position:
+        x: 1000
+        y: 560
+      data:
+        title: 有报告记录？
+        conditions:
+        - variable: '{{#conversation.last_report_id#}}'
+          comparison_operator: not empty
+        type: if-else
+    - id: no_report_fallback
+      type: answer
+      position:
+        x: 1000
+        y: 740
+      data:
+        title: 无报告提示
+        answer: '⚠️ 还没有可查看的报告。
+
+
+          请先完成一次分析（输入「**分析 竞品A 和 竞品B**」），
+
+          或输入「**列出报告**」查看历史报告列表。
+
+          '
+        type: answer
+    - id: get_report_detail
+      type: http-request
+      position:
+        x: 1000
+        y: 920
+      data:
+        title: 获取报告
+        method: get
+        url: '{{#env.FASTAPI_BASE_URL#}}/api/v1/reports/{{#conversation.last_report_id#}}'
+        authorization:
+          type: no-auth
+        headers: 'X-API-Key: {{#env.API_KEY#}}'
+        timeout:
+          connect: 5
+          read: 30
+          write: 5
+        error_handle_mode: terminated
+        type: http-request
+    - id: format_report_output
+      type: llm
+      position:
+        x: 1000
+        y: 1100
+      data:
+        title: 格式化报告
+        desc: 生成报告摘要和可操作建议
+        model:
+          provider: openai
+          name: gpt-4o-mini
+          mode: chat
+          completion_params:
+            temperature: 0.3
+            max_tokens: 1000
+        prompt_template:
+        - role: system
+          text: '你是报告摘要生成器。将完整报告精简为 3 个核心发现 + TOP 3 行动建议。
+
+
+            输出格式（Markdown）：
+
+            ## 📊 核心发现
+
+            1. **{发现1}** — 一句话
+
+            2. **{发现2}** — 一句话
+
+            3. **{发现3}** — 一句话
+
+
+            ## 📌 TOP 3 行动建议
+
+            1. **P1**: {行动}（投入: {effort} | 效果: {impact}）
+
+            2. **P2**: {行动}（投入: {effort} | 效果: {impact}）
+
+            3. **P3**: {行动}（投入: {effort} | 效果: {impact}）
+
+
+            报告链接请在 Dify 中直接查看完整报告。
+
+            '
+        - role: user
+          text: '报告标题: {{#get_report_detail.body.title#}}
+
+            分析概览: {{#get_report_detail.body.structured_data.overview#}}
+
+            行动建议: {{#get_report_detail.body.structured_data.action_items#}}
+
+
+            （以上数据来自结构化分析结果 JSON）
+
+            '
+        memory:
+          window:
+            enabled: true
+            size: 3
+        type: llm
+    - id: list_reports_http
+      type: http-request
+      position:
+        x: 1300
+        y: 560
+      data:
+        title: 列出报告
+        method: get
+        url: '{{#env.FASTAPI_BASE_URL#}}/api/v1/reports?page=1&page_size=5'
+        authorization:
+          type: no-auth
+        headers: 'X-API-Key: {{#env.API_KEY#}}'
+        timeout:
+          connect: 5
+          read: 15
+          write: 5
+        error_handle_mode: terminated
+        type: http-request
+    - id: format_reports_list
+      type: llm
+      position:
+        x: 1300
+        y: 740
+      data:
+        title: 格式化报告列表
+        desc: 把历史报告列表转为友好的中文回复
+        model:
+          provider: openai
+          name: gpt-4o-mini
+          mode: chat
+          completion_params:
+            temperature: 0.3
+            max_tokens: 500
+        prompt_template:
+        - role: system
+          text: '你是报告列表整理助手。把历史报告列表输出为友好的 Markdown：
+
+
+            ## 📄 历史报告（共 {total} 份）
+
+            1. **{title}** — {created_at}
+
+
+            如果列表为空，回复"暂无历史报告，先发起一次分析吧"。
+
+            提醒用户可以输入「查看报告」查看最新一份。
+
+            '
+        - role: user
+          text: '报告列表: {{#list_reports_http.body#}}
+
+            '
+        memory:
+          window:
+            enabled: true
+            size: 3
+        type: llm
+    - id: end
+      type: end
+      position:
+        x: 400
+        y: 1800
+      data:
+        title: 结束
+        outputs:
+        - variable: result
+          type: string
+        type: end
     edges:
-      # 主入口
-      - source: start
-        target: intent_recognition
-        sourceHandle: source
-        targetHandle: target
-
-      # 意图路由
-      - source: intent_recognition
-        target: route_intent_analyze
-        sourceHandle: source
-        targetHandle: target
-      - source: route_intent_analyze
-        target: parameter_extraction
-        sourceHandle: "true"
-        targetHandle: target
-      - source: route_intent_analyze
-        target: route_intent_status
-        sourceHandle: "false"
-        targetHandle: target
-      - source: route_intent_status
-        target: check_task_exists
-        sourceHandle: "true"
-        targetHandle: target
-      - source: route_intent_status
-        target: route_intent_report
-        sourceHandle: "false"
-        targetHandle: target
-      - source: route_intent_report
-        target: check_report_exists
-        sourceHandle: "true"
-        targetHandle: target
-      - source: route_intent_report
-        target: route_intent_list
-        sourceHandle: "false"
-        targetHandle: target
-      - source: route_intent_list
-        target: list_reports_http
-        sourceHandle: "true"
-        targetHandle: target
-      - source: route_intent_list
-        target: unknown_intent
-        sourceHandle: "false"
-        targetHandle: target
-      - source: unknown_intent
-        target: end
-        sourceHandle: source
-        targetHandle: target
-
-      # 分析路径
-      - source: parameter_extraction
-        target: url_check
-        sourceHandle: source
-        targetHandle: target
-      - source: url_check
-        target: ask_url_confirmation
-        sourceHandle: "true"
-        targetHandle: target
-      - source: url_check
-        target: call_analyze_api
-        sourceHandle: "false"
-        targetHandle: target
-      - source: call_analyze_api
-        target: check_api_response
-        sourceHandle: source
-        targetHandle: target
-      - source: check_api_response
-        target: assign_task_id
-        sourceHandle: "true"
-        targetHandle: target
-      - source: check_api_response
-        target: api_error
-        sourceHandle: "false"
-        targetHandle: target
-      - source: assign_task_id
-        target: analysis_started
-        sourceHandle: source
-        targetHandle: target
-      - source: analysis_started
-        target: end
-        sourceHandle: source
-        targetHandle: target
-      - source: ask_url_confirmation
-        target: end
-        sourceHandle: source
-        targetHandle: target
-      - source: api_error
-        target: end
-        sourceHandle: source
-        targetHandle: target
-
-      # 查进度路径
-      - source: check_task_exists
-        target: check_status
-        sourceHandle: "true"
-        targetHandle: target
-      - source: check_task_exists
-        target: no_task_fallback
-        sourceHandle: "false"
-        targetHandle: target
-      - source: no_task_fallback
-        target: end
-        sourceHandle: source
-        targetHandle: target
-      - source: check_status
-        target: status_completed_check
-        sourceHandle: source
-        targetHandle: target
-      - source: status_completed_check
-        target: assign_report_id
-        sourceHandle: "true"
-        targetHandle: target
-      - source: status_completed_check
-        target: format_progress
-        sourceHandle: "false"
-        targetHandle: target
-      - source: assign_report_id
-        target: format_progress
-        sourceHandle: source
-        targetHandle: target
-      - source: format_progress
-        target: end
-        sourceHandle: source
-        targetHandle: target
-
-      # 查看报告路径
-      - source: check_report_exists
-        target: get_report_detail
-        sourceHandle: "true"
-        targetHandle: target
-      - source: check_report_exists
-        target: no_report_fallback
-        sourceHandle: "false"
-        targetHandle: target
-      - source: no_report_fallback
-        target: end
-        sourceHandle: source
-        targetHandle: target
-      - source: get_report_detail
-        target: format_report_output
-        sourceHandle: source
-        targetHandle: target
-      - source: format_report_output
-        target: end
-        sourceHandle: source
-        targetHandle: target
-
-      # 列出报告路径
-      - source: list_reports_http
-        target: format_reports_list
-        sourceHandle: source
-        targetHandle: target
-      - source: format_reports_list
-        target: end
-        sourceHandle: source
-        targetHandle: target
-
-    # =======================================================================
-    # 视口配置
-    # =======================================================================
+    - source: start
+      target: intent_recognition
+      sourceHandle: source
+      targetHandle: target
+    - source: intent_recognition
+      target: route_intent_analyze
+      sourceHandle: source
+      targetHandle: target
+    - source: route_intent_analyze
+      target: parameter_extraction
+      sourceHandle: 'true'
+      targetHandle: target
+    - source: route_intent_analyze
+      target: route_intent_status
+      sourceHandle: 'false'
+      targetHandle: target
+    - source: route_intent_status
+      target: check_task_exists
+      sourceHandle: 'true'
+      targetHandle: target
+    - source: route_intent_status
+      target: route_intent_report
+      sourceHandle: 'false'
+      targetHandle: target
+    - source: route_intent_report
+      target: check_report_exists
+      sourceHandle: 'true'
+      targetHandle: target
+    - source: route_intent_report
+      target: route_intent_list
+      sourceHandle: 'false'
+      targetHandle: target
+    - source: route_intent_list
+      target: list_reports_http
+      sourceHandle: 'true'
+      targetHandle: target
+    - source: route_intent_list
+      target: unknown_intent
+      sourceHandle: 'false'
+      targetHandle: target
+    - source: unknown_intent
+      target: end
+      sourceHandle: source
+      targetHandle: target
+    - source: parameter_extraction
+      target: url_check
+      sourceHandle: source
+      targetHandle: target
+    - source: url_check
+      target: ask_url_confirmation
+      sourceHandle: 'true'
+      targetHandle: target
+    - source: url_check
+      target: call_analyze_api
+      sourceHandle: 'false'
+      targetHandle: target
+    - source: call_analyze_api
+      target: check_api_response
+      sourceHandle: source
+      targetHandle: target
+    - source: check_api_response
+      target: assign_task_id
+      sourceHandle: 'true'
+      targetHandle: target
+    - source: check_api_response
+      target: api_error
+      sourceHandle: 'false'
+      targetHandle: target
+    - source: assign_task_id
+      target: analysis_started
+      sourceHandle: source
+      targetHandle: target
+    - source: analysis_started
+      target: end
+      sourceHandle: source
+      targetHandle: target
+    - source: ask_url_confirmation
+      target: end
+      sourceHandle: source
+      targetHandle: target
+    - source: api_error
+      target: end
+      sourceHandle: source
+      targetHandle: target
+    - source: check_task_exists
+      target: check_status
+      sourceHandle: 'true'
+      targetHandle: target
+    - source: check_task_exists
+      target: no_task_fallback
+      sourceHandle: 'false'
+      targetHandle: target
+    - source: no_task_fallback
+      target: end
+      sourceHandle: source
+      targetHandle: target
+    - source: check_status
+      target: status_completed_check
+      sourceHandle: source
+      targetHandle: target
+    - source: status_completed_check
+      target: assign_report_id
+      sourceHandle: 'true'
+      targetHandle: target
+    - source: status_completed_check
+      target: format_progress
+      sourceHandle: 'false'
+      targetHandle: target
+    - source: assign_report_id
+      target: format_progress
+      sourceHandle: source
+      targetHandle: target
+    - source: format_progress
+      target: end
+      sourceHandle: source
+      targetHandle: target
+    - source: check_report_exists
+      target: get_report_detail
+      sourceHandle: 'true'
+      targetHandle: target
+    - source: check_report_exists
+      target: no_report_fallback
+      sourceHandle: 'false'
+      targetHandle: target
+    - source: no_report_fallback
+      target: end
+      sourceHandle: source
+      targetHandle: target
+    - source: get_report_detail
+      target: format_report_output
+      sourceHandle: source
+      targetHandle: target
+    - source: format_report_output
+      target: end
+      sourceHandle: source
+      targetHandle: target
+    - source: list_reports_http
+      target: format_reports_list
+      sourceHandle: source
+      targetHandle: target
+    - source: format_reports_list
+      target: end
+      sourceHandle: source
+      targetHandle: target
     viewport:
       x: 0
       y: 0
