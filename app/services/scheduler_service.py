@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -73,6 +74,8 @@ class SchedulerService:
     # 调度器分布式锁（多副本时保证只有一个实例运行调度器）
     _LOCK_KEY = "competitor_radar:scheduler_lock"
     _LOCK_TTL = 60  # 秒；后台线程每 TTL/2 续期一次
+    # 监控任务变更广播（跨实例：任一实例增删监控后，持锁实例实时对齐调度器）
+    _SYNC_CHANNEL = "competitor_radar:monitor_sync"
 
     def __init__(self) -> None:
         """初始化调度器。"""
@@ -89,6 +92,8 @@ class SchedulerService:
         self._lock_acquired = False
         self._instance_id = str(uuid4())
         self._lock_thread: threading.Thread | None = None
+        self._listener_thread: threading.Thread | None = None
+        self._loop: Any = None  # 运行中的事件循环（用于线程→异步桥接 reconcile）
 
     # -----------------------------------------------------------------------
     # 生命周期
@@ -103,9 +108,14 @@ class SchedulerService:
                 "Scheduler 分布式锁未获取（另一实例持有），本实例跳过调度器启动；监控仍可通过 API 管理"
             )
             return
+        try:
+            self._loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._loop = None
         self._scheduler.start()
         self._lock_acquired = True
         self._start_lock_renewal()
+        self._start_sync_listener()
         logger.info("Scheduler started (timezone=Asia/Shanghai, instance=%s)", self._instance_id[:8])
 
     def shutdown(self, wait: bool = True) -> None:
@@ -118,6 +128,98 @@ class SchedulerService:
             self._scheduler.shutdown(wait=wait)
             logger.info("Scheduler shutdown")
         self._release_lock()
+        self._lock_acquired = False
+
+    # -----------------------------------------------------------------------
+    # 跨实例监控同步（Redis pubsub）
+    # -----------------------------------------------------------------------
+
+    def _start_sync_listener(self) -> None:
+        """持锁实例订阅监控变更广播，收到后从 DB 全量对齐调度器。"""
+        if not settings.scheduler_lock_enabled or self._loop is None:
+            return
+
+        def _listen() -> None:
+            client = self._redis_client()
+            pubsub = client.pubsub()
+            pubsub.subscribe(self._SYNC_CHANNEL)
+            try:
+                for msg in pubsub.listen():
+                    if msg.get("type") != "message" or not self._lock_acquired:
+                        continue
+                    try:
+                        future = asyncio.run_coroutine_threadsafe(
+                            self._reconcile_monitors_from_db(), self._loop
+                        )
+                        future.result(timeout=30)
+                    except Exception as exc:
+                        logger.warning("Monitor sync reconcile failed: %s", exc)
+            finally:
+                pubsub.close()
+                client.close()
+
+        self._listener_thread = threading.Thread(target=_listen, name="monitor-sync-listener", daemon=True)
+        self._listener_thread.start()
+
+    def _publish_monitor_sync(self) -> None:
+        """广播监控变更事件（其他实例收到后触发 reconcile）。"""
+        if not settings.scheduler_lock_enabled:
+            return
+        try:
+            client = self._redis_client()
+            try:
+                client.publish(self._SYNC_CHANNEL, self._instance_id)
+            finally:
+                client.close()
+        except Exception as exc:
+            logger.warning("Failed to publish monitor sync: %s", exc)
+
+    async def _reconcile_monitors_from_db(self) -> int:
+        """全量对齐调度器与数据库的监控任务（新增/更新/删除）。
+
+        Returns:
+            int: 数据库中的活跃监控数。
+        """
+        from app.database import async_session_factory
+        from app.models.monitor_job import MonitorJob
+        from sqlalchemy import select
+
+        try:
+            async with async_session_factory() as session:
+                result = await session.execute(select(MonitorJob))
+                rows = result.scalars().all()
+        except Exception as exc:
+            logger.error("Failed to load monitors for reconcile: %s", exc)
+            return 0
+
+        db_ids: set[str] = set()
+        for row in rows:
+            db_ids.add(str(row.id))
+            config = MonitorConfig(
+                job_id=str(row.id),
+                competitors=row.competitors or [],
+                schedule_cron=row.schedule_cron,
+                notify_channels=row.notify_channels or [],
+                focus=row.focus or "变化监控",
+                model_name=row.model_name or settings.llm_primary_model,
+            )
+            try:
+                self._register_job(config)  # replace_existing=True 处理新增与更新
+            except Exception as exc:
+                logger.error("Failed to sync monitor %s: %s", row.id, exc)
+
+        # 移除数据库中已删除的 job
+        removed = 0
+        for job in list(self._scheduler.get_jobs()):
+            if job.id not in db_ids:
+                try:
+                    self._scheduler.remove_job(job.id)
+                    removed += 1
+                except Exception:
+                    pass
+
+        logger.info("Monitor reconciled: %d active, %d removed", len(db_ids), removed)
+        return len(db_ids)
 
     # -----------------------------------------------------------------------
     # 分布式锁（Redis SET NX EX）
@@ -243,6 +345,9 @@ class SchedulerService:
                 pass
             raise
 
+        # 广播变更：跨实例时持锁实例实时对齐调度器
+        self._publish_monitor_sync()
+
         logger.info(
             "Monitor added: id=%s, cron=%s, competitors=%s",
             config.job_id,
@@ -269,6 +374,8 @@ class SchedulerService:
         removed_from_db = await self._delete_job(job_id)
 
         if removed_from_scheduler or removed_from_db:
+            # 广播变更：跨实例时持锁实例实时对齐调度器
+            self._publish_monitor_sync()
             logger.info("Monitor removed: %s (scheduler=%s, db=%s)",
                         job_id, removed_from_scheduler, removed_from_db)
             return True
@@ -276,44 +383,8 @@ class SchedulerService:
         return False
 
     async def load_persisted_monitors(self) -> int:
-        """应用启动时从数据库恢复所有监控任务。
-
-        重新注册到调度器，并恢复历史快照供变化检测使用。
-
-        Returns:
-            int: 成功恢复的任务数。
-        """
-        from app.database import async_session_factory
-        from app.models.monitor_job import MonitorJob
-        from sqlalchemy import select
-
-        try:
-            async with async_session_factory() as session:
-                result = await session.execute(select(MonitorJob))
-                rows = result.scalars().all()
-        except Exception as exc:
-            logger.error("Failed to load persisted monitors: %s", exc)
-            return 0
-
-        restored = 0
-        for row in rows:
-            config = MonitorConfig(
-                job_id=str(row.id),
-                competitors=row.competitors or [],
-                schedule_cron=row.schedule_cron,
-                notify_channels=row.notify_channels or [],
-                focus=row.focus or "变化监控",
-                model_name=row.model_name or "gpt-4o-mini",
-            )
-            try:
-                self._register_job(config)
-                restored += 1
-            except Exception as exc:
-                logger.error("Failed to restore monitor %s: %s", row.id, exc)
-                continue
-
-        logger.info("Restored %d/%d persisted monitors", restored, len(rows))
-        return restored
+        """应用启动时从数据库恢复所有监控任务（复用 reconcile 全量对齐）。"""
+        return await self._reconcile_monitors_from_db()
 
     async def list_monitors(self) -> list[dict[str, Any]]:
         """列出所有监控任务（以数据库为准，合并调度器的下次运行时间）。

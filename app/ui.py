@@ -118,6 +118,7 @@ UI_HTML = r"""<!DOCTYPE html>
     <div class="status-card"><div class="label">API 服务</div><div class="value" id="svc-api">检测中...</div></div>
     <div class="status-card"><div class="label">数据库</div><div class="value" id="svc-db">—</div></div>
     <div class="status-card"><div class="label">知识库</div><div class="value" id="svc-qdrant">—</div></div>
+    <div class="status-card"><div class="label">调度器</div><div class="value" id="svc-scheduler">—</div></div>
     <div class="status-card"><div class="label">已完成分析</div><div class="value" id="svc-total">—</div></div>
   </div>
 
@@ -180,16 +181,11 @@ UI_HTML = r"""<!DOCTYPE html>
 
   <div class="card" id="form-card">
     <h2>&#128200; 新建竞品分析</h2>
-    <div class="form-row">
-      <div class="form-group">
-        <label>竞品名称 *</label>
-        <input type="text" id="comp-name" placeholder="竞品名称1，竞品名称2（中英文逗号均可）">
-        <div class="hint" id="comp-preview"></div>
-      </div>
-      <div class="form-group">
-        <label>竞品网址（可选）</label>
-        <input type="text" id="comp-url" placeholder="（选填，多个用逗号分隔）">
-      </div>
+    <div class="form-group" style="min-width:100%">
+      <label>竞品（最多 5 个）</label>
+      <div id="comp-rows"></div>
+      <button type="button" class="btn btn-sm" id="btn-add-comp" style="margin-top:8px;background:var(--primary-light);color:var(--primary)">&#10133; 添加竞品</button>
+      <div class="hint" id="comp-preview"></div>
     </div>
     <div class="form-row">
       <div class="form-group">
@@ -303,6 +299,7 @@ UI_HTML = r"""<!DOCTYPE html>
         $('svc-api').innerHTML = '<span class="status-dot green"></span>正常';
         $('svc-db').innerHTML = (d.checks.database ? '<span class="status-dot green"></span>正常' : '<span class="status-dot red"></span>异常');
         $('svc-qdrant').innerHTML = (d.checks.qdrant ? '<span class="status-dot green"></span>正常' : '<span class="status-dot red"></span>异常');
+        $('svc-scheduler').innerHTML = (d.checks.scheduler ? '<span class="status-dot green"></span>正常' : '<span class="status-dot red"></span>未运行');
       })
       .catch(function() {
         $('svc-api').innerHTML = '<span class="status-dot red"></span>离线';
@@ -360,36 +357,61 @@ UI_HTML = r"""<!DOCTYPE html>
     return raw.split(/[,，]/).map(function(s) { return s.trim(); }).filter(function(s) { return s.length > 0; });
   }
 
-  // Live preview
-  $('comp-name').addEventListener('input', function() {
-    var names = parseNames(this.value || '');
+  // ====== 动态竞品行 ======
+  var MAX_COMPETITORS = 5;
+
+  function updateCompPreview() {
+    var rows = $('comp-rows').querySelectorAll('.comp-row');
+    var filled = 0;
+    rows.forEach(function(row) {
+      if (row.querySelector('.comp-name-input').value.trim()) { filled++; }
+    });
     var preview = $('comp-preview');
-    if (names.length === 0) {
+    if (filled === 0) {
       preview.textContent = '';
-    } else if (names.length > 5) {
-      preview.innerHTML = '<span style="color:var(--red)">已识别 ' + names.length + ' 个竞品（最多5个），超出部分将被忽略</span>';
     } else {
-      preview.innerHTML = '<span style="color:var(--green)">已识别 ' + names.length + ' 个竞品：</span>' + names.join('、');
+      preview.innerHTML = '<span style="color:var(--green)">已填写 ' + filled + ' 个竞品</span>';
     }
-  });
+    // 达到上限禁用添加按钮
+    $('btn-add-comp').disabled = rows.length >= MAX_COMPETITORS;
+  }
+
+  function addCompetitorRow(name, url) {
+    var rows = $('comp-rows');
+    if (rows.querySelectorAll('.comp-row').length >= MAX_COMPETITORS) { return; }
+    var row = document.createElement('div');
+    row.className = 'comp-row';
+    row.style.cssText = 'display:flex;gap:8px;margin-bottom:8px;align-items:center';
+    row.innerHTML =
+      '<input type="text" class="comp-name-input" placeholder="竞品名称" style="flex:1;padding:10px 12px;border:1px solid var(--border);border-radius:6px;font-size:14px">' +
+      '<input type="text" class="comp-url-input" placeholder="竞品网址（可选）" style="flex:1.5;padding:10px 12px;border:1px solid var(--border);border-radius:6px;font-size:14px">' +
+      '<button type="button" class="btn btn-sm comp-del" style="background:#fef2f2;color:var(--red);padding:6px 10px">✕</button>';
+    if (name) { row.querySelector('.comp-name-input').value = name; }
+    if (url) { row.querySelector('.comp-url-input').value = url; }
+    row.querySelector('.comp-del').addEventListener('click', function() {
+      var allRows = $('comp-rows').querySelectorAll('.comp-row');
+      if (allRows.length > 1) {
+        row.remove();
+        updateCompPreview();
+      }
+    });
+    row.querySelectorAll('input').forEach(function(inp) {
+      inp.addEventListener('input', updateCompPreview);
+    });
+    rows.appendChild(row);
+    updateCompPreview();
+  }
 
   // ====== Start Analysis ======
   function startAnalysis() {
-    var namesStr = ($('comp-name').value || '').trim();
-    var names = parseNames(namesStr);
-
-    if (names.length === 0) { showError('请输入至少一个竞品名称'); return; }
-    if (names.length > 5) {
-      showError('最多分析 5 个竞品，当前识别到 ' + names.length + ' 个。请减少后重试。');
-      return;
-    }
-
-    var urlsStr = ($('comp-url').value || '').trim();
-    var urls = urlsStr ? parseNames(urlsStr) : [];
-
-    var competitors = names.map(function(name, i) {
-      return { name: name, url: urls[i] || '' };
+    var competitors = [];
+    $('comp-rows').querySelectorAll('.comp-row').forEach(function(row) {
+      var name = row.querySelector('.comp-name-input').value.trim();
+      var url = row.querySelector('.comp-url-input').value.trim();
+      if (name) { competitors.push({ name: name, url: url }); }
     });
+
+    if (competitors.length === 0) { showError('请输入至少一个竞品名称'); return; }
 
     var body = {
       competitors: competitors,
@@ -478,10 +500,10 @@ UI_HTML = r"""<!DOCTYPE html>
             btnStart.disabled = false;
           }
 
-          if (attempts > 60) {
+          if (attempts > 180) {
             clearInterval(INTERVAL);
             INTERVAL = null;
-            showError('分析超时（超过5分钟），请稍后在历史报告中查看结果');
+            showError('分析超时（超过15分钟），请稍后在历史报告中查看结果');
             btnStart.disabled = false;
           }
         })
@@ -622,7 +644,7 @@ UI_HTML = r"""<!DOCTYPE html>
     // Inline formatting (apply after block processing)
     html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
     html = html.replace(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/g, '<em>$1</em>');
-    html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" style="max-width:100%;border-radius:6px;margin:8px 0">');
+    html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" onerror="this.style.display=\'none\'" style="max-width:100%;border-radius:6px;margin:8px 0">');
     // External links → new tab; internal anchors (#) → same page
     html = html.replace(/\[([^\]]+)\]\(#([^)]+)\)/g, '<a href="#$2">$1</a>');
     html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
@@ -810,6 +832,9 @@ UI_HTML = r"""<!DOCTYPE html>
   $('mon-cron-preset').addEventListener('change', function() {
     $('mon-cron-custom').style.display = this.value === 'custom' ? '' : 'none';
   });
+  $('btn-add-comp').addEventListener('click', function() { addCompetitorRow('', ''); });
+  addCompetitorRow('', '');
+  addCompetitorRow('', '');
   checkHealth();
   loadReports();
   loadAlerts();
