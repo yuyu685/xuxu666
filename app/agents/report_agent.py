@@ -153,9 +153,40 @@ class ReportAgent:
 
         response = await self.llm.ainvoke(messages)
         content = str(response.content)
+        # 兜底：移除 LLM 偶尔照抄模板的说明行/占位符（主要靠 prompt 约束）
+        content = self._strip_template_leak(content)
         if image_md:
             content = image_md + "\n\n" + content
         return content
+
+    @staticmethod
+    def _strip_template_leak(markdown: str) -> str:
+        """移除报告中照抄任务模板的说明行与占位符（安全网）。
+
+        Args:
+            markdown: LLM 生成的原始报告。
+
+        Returns:
+            str: 清理后的报告。
+        """
+        lines = markdown.split("\n")
+        kept: list[str] = []
+        for line in lines:
+            s = line.strip()
+            # 1) 模板说明型块引用（如 "> 用 3-5 个要点概括..."）
+            if re.match(r"^>\s*(用|关键|各竞品|每个竞品|列出|按优先级)", s):
+                continue
+            # 2) 编号/列表占位符（以 ... 结尾，如 "1. **核心发现 1**: ..."）
+            if re.match(r"^(\d+\.|-)\s+.*:\s*\.\.\.\s*$", s):
+                continue
+            # 3) 模板内嵌说明（"**XX**: 用/各/为每个/按..."）
+            if re.match(r"^\*\*[^*]+\*\*:\s*(用|各|为每个|按|将)", s):
+                continue
+            # 4) Priority 占位符（"**Priority {n}**: [行动标题]"）
+            if re.match(r"^-?\s*\*\*Priority\s*\{?\w+\}?\*\*:\s*\[行动标题\]", s):
+                continue
+            kept.append(line)
+        return "\n".join(kept)
 
     def _generate_from_template(
         self,

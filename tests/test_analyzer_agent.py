@@ -86,7 +86,7 @@ class TestIndustryContextRetrieval:
     async def test_retrieve_context_with_results(self, mock_llm):
         """向量库有结果时返回格式化文本。"""
         mock_results = [
-            {"payload": {"title": "SaaS 报告 2024", "content": "SaaS market growing at 18% CAGR"}},
+            {"score": 0.8, "payload": {"title": "SaaS 报告 2024", "content": "SaaS market growing at 18% CAGR"}},
         ]
 
         with patch(
@@ -117,6 +117,39 @@ class TestIndustryContextRetrieval:
             )
 
         assert "无相关" in context
+
+    @pytest.mark.asyncio
+    async def test_retrieve_context_dedups_and_filters(self, mock_llm):
+        """去重 + 相关性阈值 + 竞品档案反哺。"""
+        fake = MagicMock()
+        fake.ensure_collection = AsyncMock()
+
+        async def fake_search(query, top_k, filters=None, score_threshold=0.0):
+            if filters == {"source": "industry_report"}:
+                if "行业分析" in query:
+                    # 得分 0.3 < 阈值 0.5，应被过滤
+                    return [{"score": 0.3, "payload": {"title": "低相关", "content": "弱相关内容"}}]
+                # 同一篇报告被两次返回 → 应去重
+                return [
+                    {"score": 0.7, "payload": {"title": "报告A", "content": "行业内容A"}},
+                    {"score": 0.65, "payload": {"title": "报告A", "content": "行业内容A"}},
+                ]
+            # competitor_profile 反哺（该竞品被再次分析时）
+            return [{"score": 0.8, "payload": {"content": "Notion 历史档案内容"}}]
+
+        fake.search = AsyncMock(side_effect=fake_search)
+
+        with patch("app.services.vector_store_service.VectorStoreService", return_value=fake):
+            agent = AnalyzerAgent(llm=mock_llm)
+            context = await agent._retrieve_industry_context(
+                focus="测试",
+                competitor_names=["Notion"],
+            )
+
+        assert "行业内容A" in context
+        assert context.count("行业内容A") == 1    # 去重生效
+        assert "弱相关内容" not in context          # 低分结果被阈值过滤
+        assert "历史档案内容" in context            # 竞品档案反哺生效
 
 
 class TestFollowUp:
@@ -169,3 +202,33 @@ class TestAnalysisResultSchema:
         assert len(result.feature_comparison) == 3
         assert len(result.swot_analysis) == 2
         assert result.action_items[0].priority == 1
+
+
+class TestTemplateLeakSanitize:
+    """报告模板指令泄漏清理（LLM 照抄模板占位符的兜底）。"""
+
+    def test_strip_template_leak(self):
+        """清理模板说明行与占位符，保留真实内容。"""
+        from app.agents.report_agent import ReportAgent
+
+        content = (
+            "> 用 3-5 个要点概括本次分析的核心发现\n"
+            "1. **核心发现 1**: ...\n"
+            "**覆盖率统计**: 各竞品功能覆盖率对比\n"
+            "**关键差异解读**: 用 2-3 段文字解读\n"
+            "- **Priority {n}**: [行动标题]\n"
+            "## 真实章节\n"
+            "> 关键数字用 **加粗** 突出\n"
+            "- **Priority 1**: 加大研发投入\n"
+        )
+        cleaned = ReportAgent._strip_template_leak(content)
+
+        assert "用 3-5 个要点概括" not in cleaned
+        assert "核心发现 1" not in cleaned
+        assert "覆盖率统计" not in cleaned
+        assert "关键差异解读" not in cleaned
+        assert "行动标题" not in cleaned
+        assert "关键数字用" not in cleaned
+        # 真实内容保留
+        assert "真实章节" in cleaned
+        assert "加大研发投入" in cleaned

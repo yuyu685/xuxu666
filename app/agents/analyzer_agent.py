@@ -182,6 +182,12 @@ class AnalyzerAgent:
     ) -> str:
         """从知识库检索行业背景知识。
 
+        修复两个历史问题:
+        1. 多查询结果无去重（同一篇报告被重复注入，浪费 token）
+        2. 竞品历史档案只在行业报告为空时才检索（占库 84% 的档案形同死数据）
+
+        现在: 按内容去重 + 相关性阈值过滤 + 历史档案反哺 + 结果数上限。
+
         Args:
             focus: 分析重点。
             competitor_names: 竞品名称列表。
@@ -195,44 +201,63 @@ class AnalyzerAgent:
             vector_service = VectorStoreService()
             await vector_service.ensure_collection()
 
-            # 多维度检索
+            SCORE_THRESHOLD = 0.5   # 低于此相关性分数的结果不注入
+            MAX_SNIPPETS = 6        # 控制上下文长度，避免灌入过多
+
+            snippets: list[tuple[float, str]] = []
+            seen: set[str] = set()
+
+            def _add(score: float, snippet: str) -> None:
+                """本地侧阈值过滤 + 去重（search 侧阈值之外的双保险）。"""
+                if score < SCORE_THRESHOLD:
+                    return
+                key = snippet[:80]
+                if key in seen:
+                    return
+                seen.add(key)
+                snippets.append((score, snippet))
+
+            # 1. 行业报告检索（按竞品与侧重两个维度，去重 + 阈值）
             queries = [
                 f"{' '.join(competitor_names)} 行业分析 市场趋势",
                 f"{focus} 竞品分析 最佳实践",
-                "SaaS 行业报告 市场规模 2024",
             ]
-
-            all_results: list[str] = []
             for query in queries:
                 results = await vector_service.search(
                     query=query,
                     top_k=3,
                     filters={"source": "industry_report"},
+                    score_threshold=SCORE_THRESHOLD,
                 )
                 for r in results:
                     payload = r.get("payload", {})
                     snippet = payload.get("content", "")[:500]
                     if snippet:
-                        all_results.append(
-                            f"[{payload.get('title', '未知报告')}] {snippet}"
-                        )
+                        _add(r.get("score", 0.0), f"[{payload.get('title', '行业报告')}] {snippet}")
 
-            if not all_results:
-                # 行业报告不足时，也尝试检索竞品历史数据
-                for name in competitor_names:
-                    results = await vector_service.search(
-                        query=f"{name} 竞品分析",
-                        top_k=2,
-                        filters={"source": "competitor_profile"},
-                    )
-                    for r in results:
-                        payload = r.get("payload", {})
-                        snippet = payload.get("content", "")[:300]
-                        if snippet:
-                            all_results.append(f"[{name} 历史数据] {snippet}")
+            # 2. 竞品历史档案反哺：该竞品被再次分析时，检索上次采集的档案
+            for name in competitor_names:
+                results = await vector_service.search(
+                    query=f"{name} 竞品分析 功能 定价 口碑",
+                    top_k=2,
+                    filters={"source": "competitor_profile", "competitor_name": name},
+                    score_threshold=SCORE_THRESHOLD,
+                )
+                for r in results:
+                    payload = r.get("payload", {})
+                    snippet = payload.get("content", "")[:400]
+                    if snippet:
+                        _add(r.get("score", 0.0), f"[{name} 历史档案] {snippet}")
 
-            context = "\n\n".join(all_results) if all_results else "（无相关行业背景知识）"
-            logger.info("Retrieved industry context: %d snippets", len(all_results))
+            if not snippets:
+                return "（无相关行业背景知识）"
+
+            # 按相关性得分降序，只保留前 MAX_SNIPPETS 条
+            snippets.sort(key=lambda x: x[0], reverse=True)
+            selected = snippets[:MAX_SNIPPETS]
+
+            context = "\n\n".join(s for _, s in selected)
+            logger.info("Retrieved industry context: %d unique snippets", len(selected))
             return context
 
         except Exception as exc:
