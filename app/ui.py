@@ -136,6 +136,48 @@ UI_HTML = r"""<!DOCTYPE html>
     <ul class="report-list" id="failed-list"></ul>
   </div>
 
+  <div class="card" id="monitor-card">
+    <h2>&#128276; 监控管理</h2>
+    <div class="form-row">
+      <div class="form-group">
+        <label>竞品名称 *</label>
+        <input type="text" id="mon-comp-name" placeholder="竞品名称1，竞品名称2（逗号分隔）">
+      </div>
+      <div class="form-group">
+        <label>竞品网址（可选）</label>
+        <input type="text" id="mon-comp-url" placeholder="（选填，逗号分隔）">
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>监控频率</label>
+        <select id="mon-cron-preset">
+          <option value="0 9 * * 1">每周一 9:00</option>
+          <option value="0 9 * * *">每天 9:00</option>
+          <option value="0 */6 * * *">每 6 小时</option>
+          <option value="0 9 1 * *">每月 1 日 9:00</option>
+          <option value="custom">自定义 Cron</option>
+        </select>
+        <input type="text" id="mon-cron-custom" placeholder="如 0 18 * * 5（每周五 18:00）" style="display:none;margin-top:6px">
+      </div>
+      <div class="form-group">
+        <label>通知渠道</label>
+        <label style="display:inline-flex;align-items:center;gap:4px;margin-right:14px;font-weight:400;cursor:pointer">
+          <input type="checkbox" id="mon-channel-feishu" value="feishu"> 飞书
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:4px;font-weight:400;cursor:pointer">
+          <input type="checkbox" id="mon-channel-dingtalk" value="dingtalk"> 钉钉
+        </label>
+      </div>
+    </div>
+    <button class="btn btn-primary" id="btn-add-monitor">&#10133; 创建监控</button>
+    <div class="error-msg" id="mon-error"></div>
+    <div id="monitor-list-wrap" style="margin-top:20px;display:none">
+      <h3 style="font-size:15px;margin-bottom:8px">已配置的监控</h3>
+      <ul class="report-list" id="monitor-list"></ul>
+    </div>
+  </div>
+
   <div class="card" id="form-card">
     <h2>&#128200; 新建竞品分析</h2>
     <div class="form-row">
@@ -764,11 +806,16 @@ UI_HTML = r"""<!DOCTYPE html>
   btnStart.addEventListener('click', startAnalysis);
   btnBack.addEventListener('click', closeReport);
   $('btn-pdf').addEventListener('click', downloadPdf);
+  $('btn-add-monitor').addEventListener('click', createMonitor);
+  $('mon-cron-preset').addEventListener('change', function() {
+    $('mon-cron-custom').style.display = this.value === 'custom' ? '' : 'none';
+  });
   checkHealth();
   loadReports();
   loadAlerts();
   loadRunningTasks();
   loadFailedTasks();
+  loadMonitors();
   setInterval(checkHealth, 30000);
   setInterval(loadRunningTasks, 5000);  // 恢复/跟踪进行中任务
 
@@ -862,6 +909,112 @@ UI_HTML = r"""<!DOCTYPE html>
         $('failed-list').innerHTML = html;
       })
       .catch(function() {});
+  }
+
+  // ====== 监控管理 ======
+  function cronLabel(cron) {
+    var map = {
+      '0 9 * * 1': '每周一 9:00',
+      '0 9 * * *': '每天 9:00',
+      '0 */6 * * *': '每 6 小时',
+      '0 9 1 * *': '每月 1 日 9:00'
+    };
+    return map[cron] || cron;
+  }
+
+  function fmtTime(s) {
+    if (!s) return '—';
+    return String(s).slice(0, 16).replace('T', ' ');
+  }
+
+  function loadMonitors() {
+    apiFetch(API + '/api/v1/monitor')
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        var items = d.monitors || [];
+        var wrap = $('monitor-list-wrap');
+        var list = $('monitor-list');
+        if (items.length === 0) { wrap.style.display = 'none'; return; }
+        wrap.style.display = '';
+        var html = items.map(function(m) {
+          var names = (m.competitors || []).join('、');
+          var channels = (m.notify_channels || []).map(function(c) {
+            return c === 'feishu' ? '飞书' : (c === 'dingtalk' ? '钉钉' : c);
+          }).join('、');
+          return '<li class="report-item" style="cursor:default">' +
+            '<span class="title">' + escapeHtml(names) + '</span>' +
+            '<span style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--text-muted);flex-wrap:wrap">' +
+              '<span>⏰ ' + escapeHtml(cronLabel(m.schedule)) + '</span>' +
+              '<span>下次 ' + escapeHtml(fmtTime(m.next_run)) + '</span>' +
+              '<span>最近 ' + escapeHtml(fmtTime(m.last_run_at)) + '</span>' +
+              (channels ? '<span>📣 ' + escapeHtml(channels) + '</span>' : '') +
+              '<button class="btn btn-sm btn-del" data-id="' + m.id + '" style="background:#fef2f2;color:var(--red);padding:2px 10px">删除</button>' +
+            '</span>' +
+          '</li>';
+        }).join('');
+        list.innerHTML = html;
+        list.querySelectorAll('.btn-del').forEach(function(btn) {
+          btn.addEventListener('click', function(e) {
+            e.stopPropagation();
+            deleteMonitor(this.dataset.id);
+          });
+        });
+      })
+      .catch(function() {});
+  }
+
+  function createMonitor() {
+    var names = parseNames(($('mon-comp-name').value || '').trim());
+    var err = $('mon-error');
+    err.style.display = 'none';
+    if (names.length === 0) { err.textContent = '请输入至少一个竞品名称'; err.style.display = 'block'; return; }
+    if (names.length > 5) { err.textContent = '最多 5 个竞品'; err.style.display = 'block'; return; }
+
+    var urls = parseNames(($('mon-comp-url').value || '').trim());
+    var competitors = names.map(function(name, i) { return { name: name, url: urls[i] || '' }; });
+
+    var cron = $('mon-cron-preset').value;
+    if (cron === 'custom') {
+      cron = ($('mon-cron-custom').value || '').trim();
+      if (!cron) { err.textContent = '请填写自定义 Cron 表达式'; err.style.display = 'block'; return; }
+    }
+
+    var channels = [];
+    if ($('mon-channel-feishu').checked) channels.push('feishu');
+    if ($('mon-channel-dingtalk').checked) channels.push('dingtalk');
+
+    var btn = $('btn-add-monitor');
+    btn.disabled = true;
+    apiFetch(API + '/api/v1/monitor', {
+      method: 'POST',
+      body: JSON.stringify({ competitors: competitors, schedule_cron: cron, notify_channels: channels })
+    })
+    .then(function(r) {
+      if (!r.ok) { return r.json().then(function(d) { throw new Error(d.detail || ('创建失败 HTTP ' + r.status)); }); }
+      return r.json();
+    })
+    .then(function() {
+      toast('监控已创建', 'success');
+      $('mon-comp-name').value = '';
+      $('mon-comp-url').value = '';
+      loadMonitors();
+    })
+    .catch(function(e) {
+      err.textContent = '创建失败: ' + (e.message || '未知错误');
+      err.style.display = 'block';
+    })
+    .finally(function() { btn.disabled = false; });
+  }
+
+  function deleteMonitor(jobId) {
+    if (!confirm('确定删除这个监控任务吗？')) { return; }
+    apiFetch(API + '/api/v1/monitor/' + jobId, { method: 'DELETE' })
+      .then(function(r) {
+        if (!r.ok) { throw new Error('删除失败 HTTP ' + r.status); }
+        return r.json();
+      })
+      .then(function() { toast('监控已删除', 'success'); loadMonitors(); })
+      .catch(function(e) { toast('删除失败: ' + e.message, 'error'); });
   }
 
   console.log('CompetitorRadar UI ready');
