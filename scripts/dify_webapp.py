@@ -19,6 +19,11 @@ import sys
 import urllib.error
 import urllib.request
 
+# 自动加载项目 .env（含 DIFY_WEBAPP_TOKEN / DIFY_WEBAPP_BASE）
+from dotenv import load_dotenv  # noqa: E402
+
+load_dotenv()
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(
