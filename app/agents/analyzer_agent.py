@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -21,6 +22,10 @@ from app.schemas.response import AnalysisResult
 from app.tools import create_knowledge_base_tool
 
 logger = logging.getLogger(__name__)
+
+
+class AnalysisError(Exception):
+    """分析失败（重试耗尽后抛给编排器，避免生成空壳报告）。"""
 
 
 class AnalyzerAgent:
@@ -116,33 +121,38 @@ class AnalyzerAgent:
         agent = self._build_agent()
         config = {"configurable": {"thread_id": thread_id or "default"}}
 
-        try:
-            result = await agent.ainvoke(
-                {"messages": [("user", task_message)]},
-                config=config,
-                recursion_limit=30,
-            )
+        # 瞬时错误（模型连接/输出解析）自动重试，重试耗尽后抛 AnalysisError，
+        # 由编排器把任务标记为失败（避免生成 feature_comparison 为空的空壳报告）
+        max_attempts = 3
+        last_error: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                result = await agent.ainvoke(
+                    {"messages": [("user", task_message)]},
+                    config=config,
+                    recursion_limit=30,
+                )
 
-            # 提取最终输出
-            messages = result.get("messages", [])
-            raw_output = ""
-            for msg in reversed(messages):
-                if hasattr(msg, "content") and msg.type == "ai":
-                    raw_output = msg.content
-                    break
+                # 提取最终输出
+                messages = result.get("messages", [])
+                raw_output = ""
+                for msg in reversed(messages):
+                    if hasattr(msg, "content") and msg.type == "ai":
+                        raw_output = msg.content
+                        break
 
-            # 通过 PydanticOutputParser 解析
-            parsed = await self.output_parser.ainvoke(raw_output)
-            logger.info("Analysis completed successfully")
-            return parsed
+                # 通过 PydanticOutputParser 解析
+                parsed = await self.output_parser.ainvoke(raw_output)
+                logger.info("Analysis completed successfully")
+                return parsed
 
-        except Exception as exc:
-            logger.error("Analysis failed: %s", exc)
-            # 尝试返回一个错误标记的结果
-            return AnalysisResult(
-                overview=f"分析过程中出现错误: {exc}",
-                data_sources=[],
-            )
+            except Exception as exc:
+                last_error = exc
+                logger.warning("Analysis attempt %d/%d failed: %s", attempt, max_attempts, exc)
+                if attempt < max_attempts:
+                    await asyncio.sleep(1.5 * attempt)  # 指数退避
+
+        raise AnalysisError(str(last_error)) from last_error
 
     async def follow_up(
         self,

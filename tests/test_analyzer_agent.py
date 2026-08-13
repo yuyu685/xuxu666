@@ -57,8 +57,10 @@ class TestAnalysisExecution:
         assert priorities == sorted(priorities)
 
     @pytest.mark.asyncio
-    async def test_analyze_handles_parsing_error(self, mock_llm):
-        """LLM 返回无法解析的内容时，返回带错误信息的 AnalysisResult。"""
+    async def test_analyze_raises_after_retries_on_parsing_error(self, mock_llm):
+        """LLM 多次返回无法解析的内容时，重试耗尽后抛 AnalysisError（避免空壳报告）。"""
+        from app.agents.analyzer_agent import AnalysisError
+
         mock_llm.response_text = "This is not valid JSON at all."
 
         mock_agent = MagicMock()
@@ -69,14 +71,41 @@ class TestAnalysisExecution:
         with patch("app.agents.analyzer_agent.create_react_agent", return_value=mock_agent):
             with patch.object(AnalyzerAgent, "_retrieve_industry_context", new_callable=AsyncMock, return_value=""):
                 agent = AnalyzerAgent(llm=mock_llm)
+                with pytest.raises(AnalysisError):
+                    await agent.analyze(
+                        collected_data={"Test": {}},
+                        focus="测试",
+                    )
+
+        # 3 次重试全部失败
+        assert mock_agent.ainvoke.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_analyze_retries_then_succeeds(self, mock_llm):
+        """瞬时错误重试后成功返回正常结果。"""
+        from tests.conftest import SAMPLE_ANALYSIS_JSON
+
+        mock_llm.response_text = SAMPLE_ANALYSIS_JSON
+
+        # 第一次抛连接错误，之后返回有效结果
+        mock_agent = MagicMock()
+        mock_agent.ainvoke = AsyncMock(
+            side_effect=[
+                RuntimeError("Connection error"),
+                {"messages": [MagicMock(content=SAMPLE_ANALYSIS_JSON, type="ai")]},
+            ]
+        )
+
+        with patch("app.agents.analyzer_agent.create_react_agent", return_value=mock_agent):
+            with patch.object(AnalyzerAgent, "_retrieve_industry_context", new_callable=AsyncMock, return_value=""):
+                agent = AnalyzerAgent(llm=mock_llm)
                 result = await agent.analyze(
                     collected_data={"Test": {}},
                     focus="测试",
                 )
 
-        # 即使解析失败也返回 AnalysisResult（不抛异常）
         assert isinstance(result, AnalysisResult)
-        assert "错误" in result.overview or "error" in result.overview.lower()
+        assert result.overview != ""
 
 
 class TestIndustryContextRetrieval:
