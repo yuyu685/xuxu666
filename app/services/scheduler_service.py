@@ -1,0 +1,530 @@
+"""定时监控调度服务 — 基于 APScheduler 的竞品变化监控。
+
+功能:
+- 按 Cron 表达式定时执行竞品重采集
+- 对比历史快照，检测关键变化
+- 变化检测规则: 价格 >15%、新功能上线、重大负面舆情、融资/并购
+- 变更摘要推送到飞书/钉钉 Webhook
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timezone
+from typing import Any
+from uuid import uuid4
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
+from pydantic import BaseModel, Field
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# 数据模型
+# =============================================================================
+
+
+class MonitorConfig(BaseModel):
+    """单条监控任务配置。"""
+
+    job_id: str = Field(default_factory=lambda: str(uuid4()))
+    competitors: list[dict[str, str]]  # [{"name": "...", "url": "..."}]
+    schedule_cron: str  # "0 9 * * 1"
+    notify_channels: list[str] = Field(default_factory=list)  # ["feishu", "dingtalk"]
+    focus: str = "变化监控"
+    model_name: str = "gpt-4o-mini"  # 监控任务用轻量模型降低成本
+    created_at: str = Field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+
+
+# =============================================================================
+# 变化检测阈值
+# =============================================================================
+
+PRICE_CHANGE_THRESHOLD = 0.15  # 15%
+SENTIMENT_SHIFT_THRESHOLD = 0.20  # 负面比例变动 >20 个百分点
+
+
+# =============================================================================
+# 调度服务
+# =============================================================================
+
+
+class SchedulerService:
+    """定时监控调度服务。
+
+    封装 APScheduler 异步调度器，管理监控任务的生命周期。
+
+    Usage:
+        service = SchedulerService()
+        service.start()
+        service.add_monitor(MonitorConfig(competitors=[...], schedule_cron="0 9 * * 1"))
+    """
+
+    def __init__(self) -> None:
+        """初始化调度器。"""
+        self._scheduler = AsyncIOScheduler(
+            timezone="Asia/Shanghai",
+            job_defaults={
+                "coalesce": True,        # 合并错过的执行
+                "max_instances": 1,      # 同一任务最多 1 个实例并行
+                "misfire_grace_time": 300,  # 错过 5 分钟内仍执行
+            },
+        )
+        self._previous_snapshots: dict[str, dict[str, Any]] = {}  # job_id → 上一轮结果
+
+    # -----------------------------------------------------------------------
+    # 生命周期
+    # -----------------------------------------------------------------------
+
+    def start(self) -> None:
+        """启动调度器。"""
+        if not self._scheduler.running:
+            self._scheduler.start()
+            logger.info("Scheduler started (timezone=Asia/Shanghai)")
+
+    def shutdown(self, wait: bool = True) -> None:
+        """关闭调度器。
+
+        Args:
+            wait: 是否等待正在执行的任务完成。
+        """
+        if self._scheduler.running:
+            self._scheduler.shutdown(wait=wait)
+            logger.info("Scheduler shutdown")
+
+    # -----------------------------------------------------------------------
+    # 监控任务管理
+    # -----------------------------------------------------------------------
+
+    def add_monitor(self, config: MonitorConfig) -> str:
+        """添加一个定时监控任务。
+
+        Args:
+            config: 监控任务配置。
+
+        Returns:
+            str: 任务 ID (job_id)。
+        """
+        trigger = CronTrigger.from_crontab(config.schedule_cron)
+
+        self._scheduler.add_job(
+            func=self._execute_monitor,
+            trigger=trigger,
+            args=[config],
+            id=config.job_id,
+            name=f"monitor_{config.competitors[0]['name']}" if config.competitors else "monitor_unknown",
+            replace_existing=True,
+        )
+
+        logger.info(
+            "Monitor added: id=%s, cron=%s, competitors=%s",
+            config.job_id,
+            config.schedule_cron,
+            [c["name"] for c in config.competitors],
+        )
+        return config.job_id
+
+    def remove_monitor(self, job_id: str) -> bool:
+        """移除监控任务。
+
+        Args:
+            job_id: 任务 ID。
+
+        Returns:
+            bool: 是否成功移除。
+        """
+        try:
+            self._scheduler.remove_job(job_id)
+            self._previous_snapshots.pop(job_id, None)
+            logger.info("Monitor removed: %s", job_id)
+            return True
+        except Exception as exc:
+            logger.error("Failed to remove monitor %s: %s", job_id, exc)
+            return False
+
+    def list_monitors(self) -> list[dict[str, Any]]:
+        """列出所有活跃的监控任务。
+
+        Returns:
+            list[dict]: 任务列表。
+        """
+        jobs = self._scheduler.get_jobs()
+        return [
+            {
+                "id": job.id,
+                "name": job.name,
+                "next_run": str(job.next_run_time),
+                "trigger": str(job.trigger),
+            }
+            for job in jobs
+        ]
+
+    # -----------------------------------------------------------------------
+    # 监控执行逻辑
+    # -----------------------------------------------------------------------
+
+    async def _execute_monitor(self, config: MonitorConfig) -> None:
+        """执行一次监控采集 → 对比 → 通知。
+
+        Args:
+            config: 监控任务配置。
+        """
+        logger.info("Monitor executing: %s", config.job_id)
+
+        try:
+            # 1. 重新采集
+            from app.agents.orchestrator import CompetitorAnalysisOrchestrator
+
+            orchestrator = CompetitorAnalysisOrchestrator()
+            result = await orchestrator.run(
+                competitors=config.competitors,
+                focus=config.focus,
+                model_name=config.model_name,
+            )
+
+            if result.get("status") != "completed":
+                logger.warning("Monitor %s: collection incomplete", config.job_id)
+                return
+
+            # 2. 对比历史快照，检测变化
+            current_data = result.get("collected_data", {})
+            previous_data = self._previous_snapshots.get(config.job_id, {})
+
+            changes = self._detect_changes(current_data, previous_data)
+
+            # 3. 保存当前快照
+            self._previous_snapshots[config.job_id] = current_data
+
+            # 4. 有变化时：存数据库 + 推送通知
+            if changes:
+                await self._save_alerts(config.job_id, changes)
+                await self._send_notifications(
+                    config=config,
+                    changes=changes,
+                    job_id=config.job_id,
+                )
+            else:
+                logger.info("Monitor %s: no significant changes detected", config.job_id)
+
+        except Exception as exc:
+            logger.error("Monitor %s execution failed: %s", config.job_id, exc)
+
+    @staticmethod
+    async def _save_alerts(job_id: str, changes: list[dict[str, Any]]) -> None:
+        """将检测到的变化写入数据库。
+
+        Args:
+            job_id: 监控任务 ID。
+            changes: 变化列表（每项含 type/competitor/detail/severity）。
+        """
+        try:
+            from uuid import uuid4
+
+            from app.database import async_session_factory
+            from app.models.monitor_alert import MonitorAlert
+
+            async with async_session_factory() as session:
+                for change in changes:
+                    alert = MonitorAlert(
+                        id=uuid4(),
+                        job_id=job_id,
+                        competitor_name=change.get("competitor", ""),
+                        change_type=change.get("type", "unknown"),
+                        detail=change.get("detail", ""),
+                        severity=change.get("severity", "medium"),
+                    )
+                    session.add(alert)
+                await session.commit()
+            logger.info("Saved %d monitor alerts for job %s", len(changes), job_id)
+        except Exception as exc:
+            logger.error("Failed to save monitor alerts: %s", exc)
+
+    # -----------------------------------------------------------------------
+    # 变化检测
+    # -----------------------------------------------------------------------
+
+    @staticmethod
+    def _detect_changes(
+        current: dict[str, Any],
+        previous: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """对比当前数据和历史快照，检测关键变化。
+
+        Args:
+            current: 当前采集结果 {竞品名: {...}}。
+            previous: 上一轮采集结果。
+
+        Returns:
+            list[dict]: 检测到的变化列表。
+        """
+        changes: list[dict[str, Any]] = []
+
+        for comp_name, curr_data in current.items():
+            prev = previous.get(comp_name, {})
+
+            # 规则 1: 价格变动 > 15%
+            curr_pricing = curr_data.get("pricing", []) if isinstance(curr_data, dict) else []
+            prev_pricing = prev.get("pricing", []) if isinstance(prev, dict) else []
+            price_changes = SchedulerService._check_price_changes(
+                curr_pricing, prev_pricing, comp_name
+            )
+            changes.extend(price_changes)
+
+            # 规则 2: 新功能上线
+            curr_features = SchedulerService._extract_feature_names(curr_data)
+            prev_features = SchedulerService._extract_feature_names(prev)
+            new_features = set(curr_features) - set(prev_features)
+            if new_features and prev_features:  # 有历史数据才对比
+                changes.append({
+                    "type": "new_feature",
+                    "competitor": comp_name,
+                    "detail": f"检测到 {len(new_features)} 个新功能: {', '.join(list(new_features)[:5])}",
+                    "severity": "medium",
+                })
+
+            # 规则 3: 重大负面舆情
+            curr_sentiment = curr_data.get("user_sentiment", {}) if isinstance(curr_data, dict) else {}
+            prev_sentiment = prev.get("user_sentiment", {}) if isinstance(prev, dict) else {}
+            sentiment_change = SchedulerService._check_sentiment_shift(
+                curr_sentiment, prev_sentiment, comp_name
+            )
+            if sentiment_change:
+                changes.append(sentiment_change)
+
+            # 规则 4: 融资/并购事件
+            curr_news = curr_data.get("latest_news", []) if isinstance(curr_data, dict) else []
+            prev_news_titles = {
+                n.get("title", "") for n in (prev.get("latest_news", []) if isinstance(prev, dict) else [])
+            }
+            funding_keywords = ["融资", "funding", "收购", "acquire", "并购", "IPO", "上市"]
+            for news in curr_news:
+                title = news.get("title", "")
+                if title not in prev_news_titles:
+                    if any(kw in title.lower() for kw in funding_keywords):
+                        changes.append({
+                            "type": "funding_event",
+                            "competitor": comp_name,
+                            "detail": f"融资/并购事件: {title}",
+                            "severity": "high",
+                        })
+
+        return changes
+
+    @staticmethod
+    def _check_price_changes(
+        curr_pricing: list[dict],
+        prev_pricing: list[dict],
+        comp_name: str,
+    ) -> list[dict[str, Any]]:
+        """检测定价变动超过阈值的套餐。
+
+        Args:
+            curr_pricing: 当前定价列表。
+            prev_pricing: 历史定价列表。
+            comp_name: 竞品名称。
+
+        Returns:
+            list[dict]: 价格变动事件列表。
+        """
+        changes: list[dict[str, Any]] = []
+        # 简单实现 — 按套餐名匹配对比
+        curr_map = {p.get("plan", ""): p.get("price", "") for p in curr_pricing}
+        prev_map = {p.get("plan", ""): p.get("price", "") for p in prev_pricing}
+
+        for plan_name, curr_price_str in curr_map.items():
+            prev_price_str = prev_map.get(plan_name)
+            if not prev_price_str or not curr_price_str:
+                continue
+
+            # 提取数字（简化处理，实际应用需要更鲁棒的解析）
+            try:
+                curr_val = float("".join(c for c in curr_price_str if c.isdigit() or c == "."))
+                prev_val = float("".join(c for c in prev_price_str if c.isdigit() or c == "."))
+                if prev_val == 0:
+                    continue
+                change_pct = abs(curr_val - prev_val) / prev_val
+                if change_pct > PRICE_CHANGE_THRESHOLD:
+                    direction = "上涨" if curr_val > prev_val else "下降"
+                    changes.append({
+                        "type": "price_change",
+                        "competitor": comp_name,
+                        "detail": f"套餐 '{plan_name}' 价格{direction} {change_pct * 100:.0f}% "
+                                   f"({prev_price_str} → {curr_price_str})",
+                        "severity": "high" if change_pct > 0.3 else "medium",
+                    })
+            except (ValueError, IndexError):
+                continue
+
+        return changes
+
+    @staticmethod
+    def _check_sentiment_shift(
+        curr_sentiment: dict[str, Any],
+        prev_sentiment: dict[str, Any],
+        comp_name: str,
+    ) -> dict[str, Any] | None:
+        """检测用户口碑的显著变化。
+
+        Args:
+            curr_sentiment: 当前情感数据。
+            prev_sentiment: 历史情感数据。
+            comp_name: 竞品名称。
+
+        Returns:
+            dict | None: 情感变化事件，无显著变化返回 None。
+        """
+        curr_rating = curr_sentiment.get("avg_rating", 0) if isinstance(curr_sentiment, dict) else 0
+        prev_rating = prev_sentiment.get("avg_rating", 0) if isinstance(prev_sentiment, dict) else 0
+
+        if isinstance(curr_rating, str) and curr_rating.replace(".", "").isdigit():
+            curr_rating = float(curr_rating)
+        if isinstance(prev_rating, str) and prev_rating.replace(".", "").isdigit():
+            prev_rating = float(prev_rating)
+
+        try:
+            curr_val, prev_val = float(curr_rating), float(prev_rating)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+
+        if prev_val > 0 and abs(curr_val - prev_val) >= 1.0:
+            direction = "上升" if curr_val > prev_val else "下降"
+            return {
+                "type": "sentiment_shift",
+                "competitor": comp_name,
+                "detail": f"用户评分{direction} {abs(curr_val - prev_val):.1f} 分 "
+                           f"({prev_val:.1f} → {curr_val:.1f})",
+                "severity": "high" if curr_val < prev_val else "medium",
+            }
+        return None
+
+    @staticmethod
+    def _extract_feature_names(data: dict[str, Any]) -> list[str]:
+        """从采集数据中提取功能名称列表。
+
+        Args:
+            data: 采集的数据。
+
+        Returns:
+            list[str]: 功能名称列表。
+        """
+        features: list[str] = []
+        if not isinstance(data, dict):
+            return features
+        products = data.get("products", [])
+        for p in products if isinstance(products, list) else []:
+            if isinstance(p, dict):
+                features.extend(p.get("key_features", []))
+        return features
+
+    # -----------------------------------------------------------------------
+    # 通知推送
+    # -----------------------------------------------------------------------
+
+    async def _send_notifications(
+        self,
+        config: MonitorConfig,
+        changes: list[dict[str, Any]],
+        job_id: str,
+    ) -> None:
+        """向配置的通知渠道推送变化摘要。
+
+        Args:
+            config: 监控配置。
+            changes: 检测到的变化列表。
+            job_id: 监控任务 ID。
+        """
+        if not changes:
+            return
+
+        # 构建通知消息
+        change_lines = []
+        for c in changes:
+            emoji = {"high": "🔴", "medium": "🟡", "low": "🟢"}.get(c.get("severity", "low"), "⚪")
+            change_lines.append(
+                f"{emoji} **{c['type']}** — {c['competitor']}\n"
+                f"> {c['detail']}"
+            )
+
+        summary = (
+            f"## 📡 竞品监控警报\n\n"
+            f"检测到 **{len(changes)}** 项关键变化:\n\n"
+            + "\n\n".join(change_lines) +
+            f"\n\n---\n*监控任务: {job_id} | {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}*"
+        )
+
+        # 飞书通知
+        if "feishu" in config.notify_channels and settings.feishu_webhook_url:
+            await self._send_feishu(settings.feishu_webhook_url, summary)
+
+        # 钉钉通知
+        if "dingtalk" in config.notify_channels and settings.dingtalk_webhook_url:
+            await self._send_dingtalk(settings.dingtalk_webhook_url, summary)
+
+        logger.info("Notifications sent for %s: %d changes", job_id, len(changes))
+
+    @staticmethod
+    async def _send_feishu(webhook_url: str, content: str) -> None:
+        """发送飞书机器人消息。
+
+        Args:
+            webhook_url: 飞书 Webhook URL。
+            content: Markdown 格式的消息内容。
+        """
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    webhook_url,
+                    json={
+                        "msg_type": "interactive",
+                        "card": {
+                            "header": {
+                                "title": {"tag": "plain_text", "content": "竞品监控警报"},
+                                "template": "red",
+                            },
+                            "elements": [
+                                {
+                                    "tag": "markdown",
+                                    "content": content[:4000],  # 飞书消息长度限制
+                                }
+                            ],
+                        },
+                    },
+                )
+                logger.info("Feishu notification sent: HTTP %s", resp.status_code)
+        except Exception as exc:
+            logger.error("Failed to send Feishu notification: %s", exc)
+
+    @staticmethod
+    async def _send_dingtalk(webhook_url: str, content: str) -> None:
+        """发送钉钉机器人消息。
+
+        Args:
+            webhook_url: 钉钉 Webhook URL。
+            content: Markdown 格式的消息内容。
+        """
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    webhook_url,
+                    json={
+                        "msgtype": "markdown",
+                        "markdown": {
+                            "title": "竞品监控警报",
+                            "text": content[:4000],
+                        },
+                    },
+                )
+                logger.info("DingTalk notification sent: HTTP %s", resp.status_code)
+        except Exception as exc:
+            logger.error("Failed to send DingTalk notification: %s", exc)

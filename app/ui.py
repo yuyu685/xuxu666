@@ -1,0 +1,739 @@
+"""CompetitorRadar 用户界面 — 自包含 HTML，无需前端框架。"""
+
+from fastapi import APIRouter
+from fastapi.responses import HTMLResponse
+
+router = APIRouter()
+
+UI_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CompetitorRadar - 竞品分析助手</title>
+<style>
+  :root { --primary: #2563eb; --primary-light: #dbeafe; --green: #16a34a; --red: #dc2626; --bg: #f8fafc; --card: #fff; --text: #1e293b; --text-muted: #64748b; --border: #e2e8f0; --radius: 10px; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+  .container { max-width: 960px; margin: 0 auto; padding: 24px; }
+  header { background: var(--card); border-bottom: 1px solid var(--border); padding: 16px 24px; }
+  header h1 { font-size: 22px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  header h1 span { background: var(--primary); color: #fff; font-size: 13px; padding: 2px 10px; border-radius: 20px; font-weight: 500; }
+  .status-bar { display: flex; gap: 16px; margin: 20px 0; flex-wrap: wrap; }
+  .status-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 20px; flex: 1; min-width: 170px; }
+  .status-card .label { font-size: 13px; color: var(--text-muted); }
+  .status-card .value { font-size: 22px; font-weight: 700; margin-top: 4px; }
+  .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .status-dot.green { background: var(--green); }
+  .status-dot.red { background: var(--red); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; margin-bottom: 20px; }
+  .card h2 { font-size: 18px; margin-bottom: 16px; }
+  .form-row { display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+  .form-group { flex: 1; min-width: 200px; }
+  .form-group label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+  .form-group input, .form-group select { width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; font-size: 14px; font-family: inherit; }
+  .form-group input:focus, .form-group select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-light); }
+  .hint { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 10px 24px; border: none; border-radius: 6px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  .btn-primary { background: var(--primary); color: #fff; }
+  .btn-primary:hover { background: #1d4ed8; }
+  .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-sm { padding: 4px 12px; font-size: 13px; }
+  .progress-bar { margin-top: 16px; display: none; }
+  .progress-bar.active { display: block; }
+  .progress-track { height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; }
+  .progress-fill { height: 100%; background: var(--primary); width: 0; border-radius: 4px; transition: width 0.5s; }
+  .progress-text { font-size: 13px; color: var(--text-muted); margin-top: 6px; }
+  .report-list { list-style: none; }
+  .report-item { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); cursor: pointer; }
+  .report-item:hover { background: var(--bg); }
+  .report-item .title { font-weight: 600; }
+  .report-item .time { font-size: 13px; color: var(--text-muted); }
+  .report-detail { display: none; }
+  .report-detail.active { display: block; }
+  .report-detail.active ~ .card { display: none; }
+  .report-md { background: #fff; padding: 40px 48px; border: 1px solid var(--border); border-radius: var(--radius); max-height: 70vh; overflow-y: auto; margin-top: 12px; font-size: 15px; line-height: 1.8; color: #334155; }
+  .report-md h1 { font-size: 26px; border-bottom: 3px solid var(--primary); padding-bottom: 16px; margin: 0 0 24px; color: var(--text); }
+  .report-md h2 { font-size: 19px; margin: 36px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--border); color: var(--text); scroll-margin-top: 20px; }
+  .report-md h3 { font-size: 16px; margin: 24px 0 10px; color: #334155; scroll-margin-top: 20px; }
+  .report-md h4 { font-size: 14px; margin: 20px 0 8px; color: #475569; }
+  .report-md p { margin: 0 0 14px; }
+  .report-md .table-wrap { overflow-x: auto; margin: 16px 0; }
+  .report-md table { border-collapse: collapse; width: 100%; margin: 0; font-size: 13px; }
+  .report-md th, .report-md td { border: 1px solid var(--border); padding: 10px 14px; text-align: left; }
+  .report-md th { background: #f1f5f9; font-weight: 600; font-size: 13px; color: #475569; }
+  .report-md tr:nth-child(even) td { background: #fafbfc; }
+  .report-md blockquote { border-left: 4px solid var(--primary); background: var(--primary-light); padding: 14px 18px; color: #1e40af; margin: 16px 0; border-radius: 0 6px 6px 0; }
+  .report-md code { background: #f1f5f9; padding: 2px 8px; border-radius: 4px; font-size: 13px; color: #dc2626; }
+  .report-md pre { background: #1e293b; color: #e2e8f0; padding: 20px; border-radius: 8px; overflow-x: auto; margin: 16px 0; }
+  .report-md pre code { background: none; color: inherit; padding: 0; }
+  .report-md ul, .report-md ol { padding-left: 24px; margin: 10px 0; }
+  .report-md li { margin: 4px 0; }
+  .report-md hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+  .report-md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); }
+  .report-md a { color: var(--primary); text-decoration: none; }
+  .report-md a:hover { text-decoration: underline; }
+  .report-md strong { color: #1e293b; }
+  /* TOC — 可折叠，固定在报告顶部，收起时只占一条窄栏不挡内容 */
+  .toc { position: sticky; top: 0; z-index: 10; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 20px; margin-bottom: 24px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
+  .toc-title { font-size: 15px; font-weight: 700; color: var(--text); cursor: pointer; user-select: none; display: flex; align-items: center; justify-content: space-between; }
+  .toc-title .arrow { transition: transform 0.2s; font-size: 12px; color: var(--text-muted); }
+  .toc.open .toc-title .arrow { transform: rotate(180deg); }
+  .toc ul { list-style: none; padding: 0; margin: 0; display: none; max-height: 50vh; overflow-y: auto; }
+  .toc.open ul { display: block; margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
+  .toc li { padding: 4px 0; }
+  .toc li a { color: #475569; text-decoration: none; font-size: 14px; display: block; padding: 4px 8px; border-radius: 4px; transition: all 0.15s; }
+  .toc li a:hover { background: var(--primary-light); color: var(--primary); }
+  .toc .toc-sub { padding-left: 20px; }
+  .toc .toc-sub a { font-size: 13px; }
+  html { scroll-behavior: smooth; }
+  .error-msg { background: #fef2f2; border: 1px solid #fecaca; color: var(--red); padding: 12px 16px; border-radius: 6px; margin-top: 8px; display: none; }
+  .toast { position: fixed; bottom: 24px; right: 24px; background: var(--text); color: #fff; padding: 12px 20px; border-radius: 8px; font-size: 14px; display: none; z-index: 999; }
+  .toast.show { display: block; }
+  .toast.success { background: var(--green); }
+  .toast.error { background: var(--red); }
+  @media (max-width: 600px) {
+    .container { padding: 12px; }
+    .status-card { min-width: 100%; }
+    .form-row { flex-direction: column; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="container">
+    <h1>&#128269; CompetitorRadar <span>Beta</span></h1>
+  </div>
+</header>
+
+<div class="container">
+
+  <div class="status-bar">
+    <div class="status-card"><div class="label">API 服务</div><div class="value" id="svc-api">检测中...</div></div>
+    <div class="status-card"><div class="label">数据库</div><div class="value" id="svc-db">—</div></div>
+    <div class="status-card"><div class="label">知识库</div><div class="value" id="svc-qdrant">—</div></div>
+    <div class="status-card"><div class="label">已完成分析</div><div class="value" id="svc-total">—</div></div>
+  </div>
+
+  <div class="card" id="alerts-card" style="display:none">
+    <h2>&#128276; 监控动态</h2>
+    <ul class="report-list" id="alert-list"></ul>
+  </div>
+
+  <div class="card" id="form-card">
+    <h2>&#128200; 新建竞品分析</h2>
+    <div class="form-row">
+      <div class="form-group">
+        <label>竞品名称 *</label>
+        <input type="text" id="comp-name" placeholder="竞品名称1，竞品名称2（中英文逗号均可）">
+        <div class="hint" id="comp-preview"></div>
+      </div>
+      <div class="form-group">
+        <label>竞品网址（可选）</label>
+        <input type="text" id="comp-url" placeholder="（选填，多个用逗号分隔）">
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>分析重点</label>
+        <input type="text" id="focus" value="全方位分析" placeholder="例如: AI功能和定价策略对比">
+      </div>
+      <div class="form-group">
+        <label>AI 模型</label>
+        <select id="model">
+          <option value="deepseek-v4-flash">DeepSeek V4 Flash（推荐）</option>
+          <option value="qwen3.8-max">Qwen Max</option>
+        </select>
+      </div>
+    </div>
+    <button class="btn btn-primary" id="btn-start">&#9654; 开始分析</button>
+    <div class="error-msg" id="form-error"></div>
+    <div class="progress-bar" id="progress-bar">
+      <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--text-muted);margin-bottom:4px">
+        <span id="progress-stage">准备中...</span>
+        <span id="progress-pct">0%</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+      <div class="progress-text" id="result-link"></div>
+    </div>
+  </div>
+
+  <div class="card" id="reports-card">
+    <h2>&#128196; 历史报告</h2>
+    <ul class="report-list" id="report-list"><li style="color:var(--text-muted)">加载中...</li></ul>
+  </div>
+
+  <div class="report-detail" id="report-detail">
+    <div style="display:flex;gap:8px;margin-bottom:12px;align-items:center">
+      <button class="btn btn-sm btn-primary" id="btn-back">&#8592; 返回列表</button>
+      <a class="btn btn-sm" id="btn-pdf" style="background:var(--green);color:#fff;text-decoration:none" download>&#128196; 下载 PDF</a>
+    </div>
+    <div class="report-md" id="report-content"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function() {
+  'use strict';
+
+  var API = '';
+
+  // ====== DOM refs ======
+  var $ = function(id) { return document.getElementById(id); };
+  var btnStart = $('btn-start');
+  var btnBack = $('btn-back');
+  var formError = $('form-error');
+  var progressBar = $('progress-bar');
+  var progressStage = $('progress-stage');
+  var progressPct = $('progress-pct');
+  var progressFill = $('progress-fill');
+  var resultLink = $('result-link');
+  var reportList = $('report-list');
+  var reportDetail = $('report-detail');
+  var reportContent = $('report-content');
+  var formCard = $('form-card');
+  var reportsCard = $('reports-card');
+  var toastEl = $('toast');
+  var INTERVAL = null;
+
+  // ====== Toast ======
+  function toast(msg, type) {
+    toastEl.textContent = msg;
+    toastEl.className = 'toast ' + (type || '') + ' show';
+    setTimeout(function() { toastEl.classList.remove('show'); }, 3000);
+  }
+
+  function showError(msg) {
+    formError.textContent = msg;
+    formError.style.display = 'block';
+  }
+
+  function hideError() {
+    formError.style.display = 'none';
+  }
+
+  // ====== Health ======
+  function checkHealth() {
+    fetch(API + '/health')
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        $('svc-api').innerHTML = '<span class="status-dot green"></span>正常';
+        $('svc-db').innerHTML = (d.checks.database ? '<span class="status-dot green"></span>正常' : '<span class="status-dot red"></span>异常');
+        $('svc-qdrant').innerHTML = (d.checks.qdrant ? '<span class="status-dot green"></span>正常' : '<span class="status-dot red"></span>异常');
+      })
+      .catch(function() {
+        $('svc-api').innerHTML = '<span class="status-dot red"></span>离线';
+      });
+  }
+
+  // ====== Load Reports ======
+  function loadReports() {
+    fetch(API + '/api/v1/reports?page=1&page_size=20')
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        $('svc-total').textContent = d.total + ' 份';
+        if (!d.items || d.items.length === 0) {
+          reportList.innerHTML = '<li style="color:var(--text-muted)">暂无报告，发起一次分析吧</li>';
+          return;
+        }
+        var html = '';
+        d.items.forEach(function(item) {
+          var d = new Date(item.created_at);
+          var time = d.toLocaleString('zh-CN', {year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+          html += '<li class="report-item" data-id="' + item.id + '">' +
+            '<span class="title">' + item.title + '</span>' +
+            '<span style="display:flex;align-items:center;gap:12px">' +
+              '<span class="time">' + time + '</span>' +
+              '<button class="btn btn-sm btn-del" data-id="' + item.id + '" style="background:#fef2f2;color:var(--red);padding:2px 10px">删除</button>' +
+            '</span>' +
+          '</li>';
+        });
+        reportList.innerHTML = html;
+        // attach click handlers
+        var items = reportList.querySelectorAll('.report-item');
+        items.forEach(function(li) {
+          li.addEventListener('click', function(e) {
+            if (e.target.classList.contains('btn-del')) return; // 点删除按钮不触发查看
+            viewReport(this.dataset.id);
+          });
+        });
+        // attach delete handlers
+        var delBtns = reportList.querySelectorAll('.btn-del');
+        delBtns.forEach(function(btn) {
+          btn.addEventListener('click', function(e) {
+            e.stopPropagation();
+            deleteReport(this.dataset.id);
+          });
+        });
+      })
+      .catch(function() {
+        reportList.innerHTML = '<li style="color:var(--red)">加载失败，请刷新页面</li>';
+      });
+  }
+
+  // ====== Parse competitors ======
+  function parseNames(raw) {
+    // 同时支持英文逗号 , 和中文逗号 ，
+    return raw.split(/[,，]/).map(function(s) { return s.trim(); }).filter(function(s) { return s.length > 0; });
+  }
+
+  // Live preview
+  $('comp-name').addEventListener('input', function() {
+    var names = parseNames(this.value || '');
+    var preview = $('comp-preview');
+    if (names.length === 0) {
+      preview.textContent = '';
+    } else if (names.length > 5) {
+      preview.innerHTML = '<span style="color:var(--red)">已识别 ' + names.length + ' 个竞品（最多5个），超出部分将被忽略</span>';
+    } else {
+      preview.innerHTML = '<span style="color:var(--green)">已识别 ' + names.length + ' 个竞品：</span>' + names.join('、');
+    }
+  });
+
+  // ====== Start Analysis ======
+  function startAnalysis() {
+    var namesStr = ($('comp-name').value || '').trim();
+    var names = parseNames(namesStr);
+
+    if (names.length === 0) { showError('请输入至少一个竞品名称'); return; }
+    if (names.length > 5) {
+      showError('最多分析 5 个竞品，当前识别到 ' + names.length + ' 个。请减少后重试。');
+      return;
+    }
+
+    var urlsStr = ($('comp-url').value || '').trim();
+    var urls = urlsStr ? parseNames(urlsStr) : [];
+
+    var competitors = names.map(function(name, i) {
+      return { name: name, url: urls[i] || '' };
+    });
+
+    var body = {
+      competitors: competitors,
+      focus: ($('focus').value || '').trim() || '全方位分析',
+      model: $('model').value
+    };
+
+    console.log('Starting analysis:', body);
+
+    btnStart.disabled = true;
+    hideError();
+    progressBar.classList.add('active');
+    progressStage.textContent = '正在创建任务...';
+    progressFill.style.width = '2%';
+    progressPct.textContent = '2%';
+    resultLink.innerHTML = '';
+
+    fetch(API + '/api/v1/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+    .then(function(r) {
+      if (!r.ok) {
+        return r.json().then(function(d) {
+          var msg = d.detail || '';
+          if (Array.isArray(msg)) {
+            // FastAPI validation errors: [{loc: [...], msg: '...'}, ...]
+            msg = msg.map(function(e) { return e.msg || JSON.stringify(e); }).join('; ');
+          }
+          throw new Error(msg || '请求失败 HTTP ' + r.status);
+        });
+      }
+      return r.json();
+    })
+    .then(function(d) {
+      console.log('Task created:', d.task_id);
+      toast('分析任务已启动', 'success');
+      pollProgress(d.task_id);
+    })
+    .catch(function(e) {
+      console.error('Analysis start failed:', e);
+      showError('启动失败: ' + (e.message || String(e) || '未知错误'));
+      progressBar.classList.remove('active');
+      btnStart.disabled = false;
+    });
+  }
+
+  function pollProgress(taskId) {
+    var attempts = 0;
+    if (INTERVAL) clearInterval(INTERVAL);
+
+    INTERVAL = setInterval(function() {
+      attempts++;
+      fetch(API + '/api/v1/analyze/' + taskId)
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+          var pct = Math.round(d.progress || 0);
+          progressFill.style.width = pct + '%';
+          progressPct.textContent = pct + '%';
+
+          // 优先显示后端推送的 stage_message
+          if (d.stage_message) { progressStage.textContent = d.stage_message; }
+          else if (d.status === 'completed') { progressStage.textContent = '已完成'; }
+          else if (d.status === 'failed') { progressStage.textContent = '失败'; }
+          else if (d.status === 'running') { progressStage.textContent = '处理中...'; }
+          else { progressStage.textContent = d.status; }
+
+          if (d.status === 'completed') {
+            clearInterval(INTERVAL);
+            INTERVAL = null;
+            progressFill.style.width = '100%';
+            progressPct.textContent = '100%';
+            if (d.report_id) {
+              resultLink.innerHTML = '✅ 分析完成！<a href="#" id="lnk-report" style="color:var(--primary);font-weight:600">点击查看报告</a>';
+              document.getElementById('lnk-report').addEventListener('click', function(e) { e.preventDefault(); viewReport(d.report_id); });
+            } else {
+              resultLink.innerHTML = '✅ 分析完成！报告正在入库...';
+            }
+            btnStart.disabled = false;
+            toast('分析完成', 'success');
+            loadReports();
+          } else if (d.status === 'failed') {
+            clearInterval(INTERVAL);
+            INTERVAL = null;
+            showError('分析失败: ' + (d.error || '未知错误'));
+            btnStart.disabled = false;
+          }
+
+          if (attempts > 60) {
+            clearInterval(INTERVAL);
+            INTERVAL = null;
+            showError('分析超时（超过5分钟），请稍后在历史报告中查看结果');
+            btnStart.disabled = false;
+          }
+        })
+        .catch(function(e) {
+          console.error('Poll error:', e);
+        });
+    }, 5000);
+  }
+
+  // ====== Markdown to HTML ======
+  function slugify(text) {
+    // Strip emoji and special chars; keep Chinese/English/numbers, collapse separators
+    return text.replace(/[^\w一-鿿]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase();
+  }
+
+  function renderMarkdown(md) {
+    // Escape HTML first
+    md = md.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+    var lines = md.split('\n');
+    var out = [];
+    var i = 0;
+
+    while (i < lines.length) {
+      var line = lines[i];
+
+      // Code blocks ```
+      if (/^```/.test(line)) {
+        var codeLines = [];
+        i++;
+        while (i < lines.length && !/^```/.test(lines[i])) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        out.push('<pre><code>' + codeLines.join('\n') + '</code></pre>');
+        i++; continue;
+      }
+
+      // Table: line starts and ends with |
+      if (/^\|.+\|$/.test(line.trim())) {
+        var tableHtml = '<table>';
+        var isHeader = true;
+        while (i < lines.length && /^\|.+\|$/.test(lines[i].trim())) {
+          var row = lines[i].trim();
+          if (/^\|[-:\s|]+\|$/.test(row)) { i++; isHeader = false; continue; } // separator
+          var cells = row.slice(1, -1).split('|').map(function(c) { return c.trim(); });
+          var tag = isHeader ? 'th' : 'td';
+          tableHtml += '<tr>' + cells.map(function(c) { return '<' + tag + '>' + c + '</' + tag + '>'; }).join('') + '</tr>';
+          isHeader = false;
+          i++;
+        }
+        tableHtml += '</table>';
+        out.push(tableHtml);
+        continue;
+      }
+
+      // Headers (with anchor IDs for TOC navigation)
+      if (/^#### (.+)/.test(line)) { var t = line.replace(/^#### /, ''); out.push('<h4 id="' + slugify(t) + '">' + t + '</h4>'); i++; continue; }
+      if (/^### (.+)/.test(line)) { var t = line.replace(/^### /, ''); out.push('<h3 id="' + slugify(t) + '">' + t + '</h3>'); i++; continue; }
+      if (/^## (.+)/.test(line)) { var t = line.replace(/^## /, ''); out.push('<h2 id="' + slugify(t) + '">' + t + '</h2>'); i++; continue; }
+      if (/^# (.+)/.test(line)) { var t = line.replace(/^# /, ''); out.push('<h1 id="' + slugify(t) + '">' + t + '</h1>'); i++; continue; }
+
+      // Horizontal rule
+      if (/^(---|\*\*\*|___)\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
+
+      // Blockquote
+      if (/^&gt;/.test(line)) {
+        var quoteLines = [];
+        while (i < lines.length && /^&gt;/.test(lines[i])) {
+          quoteLines.push(lines[i].replace(/^&gt; ?/, ''));
+          i++;
+        }
+        out.push('<blockquote>' + quoteLines.join('<br>') + '</blockquote>');
+        continue;
+      }
+
+      // Unordered list
+      if (/^[\-\*] /.test(line)) {
+        var listHtml = '<ul>';
+        while (i < lines.length && /^[\-\*] /.test(lines[i])) {
+          var item = lines[i].replace(/^[\-\*] /, '');
+          // Check for sub-items (indented)
+          var subItems = '';
+          i++;
+          while (i < lines.length && /^  [\-\*] /.test(lines[i])) {
+            subItems += '<li>' + lines[i].replace(/^  [\-\*] /, '') + '</li>';
+            i++;
+          }
+          if (subItems) { item += '<ul>' + subItems + '</ul>'; }
+          listHtml += '<li>' + item + '</li>';
+        }
+        listHtml += '</ul>';
+        out.push(listHtml);
+        continue;
+      }
+
+      // Ordered list
+      if (/^\d+\. /.test(line)) {
+        var olHtml = '<ol>';
+        while (i < lines.length && /^\d+\. /.test(lines[i])) {
+          olHtml += '<li>' + lines[i].replace(/^\d+\. /, '') + '</li>';
+          i++;
+        }
+        olHtml += '</ol>';
+        out.push(olHtml);
+        continue;
+      }
+
+      // Empty line → paragraph break
+      if (/^\s*$/.test(line)) {
+        i++;
+        continue;
+      }
+
+      // Regular paragraph: collect non-empty, non-special lines
+      function isSpecial(l) {
+        return /^\s*$/.test(l) ||              // empty
+               /^#/.test(l) ||                 // headers
+               /^```/.test(l) ||               // code block
+               /^\|.+\|$/.test(l.trim()) ||    // table row
+               /^[\-\*] /.test(l) ||           // unordered list
+               /^\d+\. /.test(l) ||            // ordered list
+               /^&gt;/.test(l) ||              // blockquote (escaped >)
+               /^(---|\*\*\*|___)\s*$/.test(l);// hr
+      }
+      var paraLines = [];
+      while (i < lines.length && !isSpecial(lines[i])) {
+        paraLines.push(lines[i]);
+        i++;
+      }
+      if (paraLines.length > 0) {
+        out.push('<p>' + paraLines.join('<br>') + '</p>');
+      }
+    }
+
+    var html = out.join('\n');
+
+    // Inline formatting (apply after block processing)
+    html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    html = html.replace(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/g, '<em>$1</em>');
+    html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" style="max-width:100%;border-radius:6px;margin:8px 0">');
+    // External links → new tab; internal anchors (#) → same page
+    html = html.replace(/\[([^\]]+)\]\(#([^)]+)\)/g, '<a href="#$2">$1</a>');
+    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+
+    // Fix TOC anchor links: match them to actual header IDs
+    // Build a map of header text (stripped) → actual id
+    var headerMap = {};
+    var hre = /<(h[23]) id="([^"]+)">([^<]+)<\/\1>/gi;
+    var hm;
+    while ((hm = hre.exec(html)) !== null) {
+      headerMap[slugify(hm[3])] = hm[2];
+    }
+
+    // Rewrite all internal anchor links to match header IDs
+    html = html.replace(/<a href="#([^"]*)">/gi, function(match, anchor) {
+      var key = slugify(decodeURIComponent(anchor));
+      var targetId = headerMap[key];
+      if (targetId && targetId !== anchor) {
+        return '<a href="#' + targetId + '">';
+      }
+      return match;
+    });
+
+    // 目录处理：检测 [TOC] 占位符，自动从标题生成目录；否则包装已有的 <ul> 列表
+    if (/\[TOC\]/i.test(html)) {
+      var tocUl = buildTOC(html);
+      html = html.replace(/<p>\[TOC\]<\/p>/i, tocUl ? '<nav class="toc"><div class="toc-title">📋 目录 <span class="arrow">▼</span></div>' + tocUl + '</nav>' : '');
+      // 删除原有的 "📋 目录" 标题，避免与 nav.toc 里的标题重复
+      html = html.replace(/<h2 id="[^"]*目录[^"]*">[^<]*<\/h2>/i, '');
+    } else {
+      html = html.replace(
+        /<h2 id="[^"]*目录[^"]*">[^<]*<\/h2>\s*(<ul>[\s\S]*?<\/ul>)/i,
+        '<nav class="toc"><div class="toc-title">📋 目录 <span class="arrow">▼</span></div>$1</nav>'
+      );
+    }
+
+    return html;
+  }
+
+  // 从渲染后的标题中提取 h2/h3 生成目录列表
+  function buildTOC(html) {
+    var re = /<(h[23]) id="([^"]+)">([^<]+)<\/\1>/gi;
+    var items = [];
+    var m;
+    while ((m = re.exec(html)) !== null) {
+      if (m[3].indexOf('目录') >= 0) continue; // 跳过"目录"标题本身
+      items.push({ level: m[1], id: m[2], text: m[3] });
+    }
+    if (items.length === 0) return '';
+    var ul = '<ul>';
+    for (var j = 0; j < items.length; j++) {
+      var cls = items[j].level === 'h3' ? ' class="toc-sub"' : '';
+      ul += '<li' + cls + '><a href="#' + items[j].id + '">' + items[j].text + '</a></li>';
+    }
+    ul += '</ul>';
+    return ul;
+  }
+
+  // ====== Extract logos from report data ======
+  function extractLogos(report) {
+    var logos = [];
+    var seen = {};
+    // Try from structured_data
+    var sd = report.structured_data || {};
+    var pricing = sd.pricing_analysis || [];
+    pricing.forEach(function(p) {
+      var name = p.competitor_name;
+      if (name && !seen[name]) {
+        seen[name] = true;
+        logos.push({ name: name });
+      }
+    });
+    // Fallback: extract from title
+    if (logos.length === 0) {
+      var title = report.title || '';
+      var parts = title.split(/\s*(?:vs|V[Ss]|对比|和)\s*/);
+      parts.forEach(function(p) {
+        p = p.replace(/竞品分析报告|分析报告|报告/g, '').trim();
+        if (p && !seen[p]) { seen[p] = true; logos.push({ name: p }); }
+      });
+    }
+    return logos;
+  }
+
+  // ====== View Report ======
+  function viewReport(reportId) {
+    formCard.style.display = 'none';
+    reportsCard.style.display = 'none';
+    reportDetail.classList.add('active');
+    reportContent.innerHTML = '<p>加载中...</p>';
+    // 设置 PDF 下载链接
+    var pdfBtn = $('btn-pdf');
+    if (pdfBtn) { pdfBtn.href = API + '/api/v1/reports/' + reportId + '/pdf'; }
+
+    fetch(API + '/api/v1/reports/' + reportId)
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        var logos = extractLogos(d);
+        var logoBar = '';
+        if (logos.length > 0) {
+          logoBar = '<div style="display:flex;gap:24px;align-items:center;padding:16px 0;border-bottom:1px solid var(--border);margin-bottom:24px;flex-wrap:wrap">';
+          logos.forEach(function(l) {
+            logoBar += '<div style="text-align:center"><div style="width:48px;height:48px;border-radius:50%;background:var(--primary-light);display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:var(--primary);margin:0 auto 4px">' + l.name.charAt(0) + '</div><div style="font-size:12px;color:var(--text-muted)">' + l.name + '</div></div>';
+          });
+          logoBar += '</div>';
+        }
+
+        var html = renderMarkdown(d.content || '(空报告)');
+        reportContent.innerHTML = logoBar + html;
+      })
+      .catch(function(e) {
+        reportContent.innerHTML = '<p style="color:var(--red)">加载失败: ' + e.message + '</p>';
+      });
+  }
+
+  function closeReport() {
+    reportDetail.classList.remove('active');
+    formCard.style.display = '';
+    reportsCard.style.display = '';
+  }
+
+  function deleteReport(reportId) {
+    if (!confirm('确定删除这份报告吗？删除后不可恢复。')) { return; }
+    fetch(API + '/api/v1/reports/' + reportId, { method: 'DELETE' })
+      .then(function(r) {
+        if (!r.ok) { throw new Error('删除失败 HTTP ' + r.status); }
+        return r.json();
+      })
+      .then(function() {
+        toast('报告已删除', 'success');
+        loadReports();
+      })
+      .catch(function(e) {
+        toast('删除失败: ' + e.message, 'error');
+      });
+  }
+
+  // ====== Init ======
+  btnStart.addEventListener('click', startAnalysis);
+  btnBack.addEventListener('click', closeReport);
+  checkHealth();
+  loadReports();
+  loadAlerts();
+  setInterval(checkHealth, 30000);
+
+  // 目录折叠：点击标题切换展开/收起（事件委托）
+  reportContent.addEventListener('click', function(e) {
+    var title = e.target.closest('.toc-title');
+    if (title) {
+      var toc = title.closest('.toc');
+      if (toc) { toc.classList.toggle('open'); }
+    }
+  });
+
+  // ====== Load monitor alerts ======
+  function loadAlerts() {
+    fetch(API + '/api/v1/monitor/alerts?limit=20')
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        if (!d.alerts || d.alerts.length === 0) { return; }
+        var card = $('alerts-card');
+        card.style.display = '';
+        var html = '';
+        var typeEmoji = {
+          price_change: '💰', new_feature: '🆕',
+          sentiment_shift: '💬', funding_event: '💸', unknown: 'ℹ️'
+        };
+        var sevColor = { high: 'var(--red)', medium: '#d97706', low: 'var(--green)' };
+        d.alerts.forEach(function(a) {
+          var emoji = typeEmoji[a.change_type] || 'ℹ️';
+          var color = sevColor[a.severity] || 'var(--text-muted)';
+          var time = new Date(a.created_at).toLocaleString('zh-CN', {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+          html += '<li class="report-item" style="cursor:default">' +
+            '<span class="title" style="color:' + color + '">' + emoji + ' ' + a.competitor_name + ' — ' + a.detail + '</span>' +
+            '<span class="time">' + time + '</span>' +
+            '</li>';
+        });
+        $('alert-list').innerHTML = html;
+      })
+      .catch(function() {});
+  }
+
+  console.log('CompetitorRadar UI ready');
+})();
+</script>
+</body>
+</html>"""
+
+
+@router.get("/", response_class=HTMLResponse)
+async def home():
+    """CompetitorRadar 主页。"""
+    return HTMLResponse(content=UI_HTML)

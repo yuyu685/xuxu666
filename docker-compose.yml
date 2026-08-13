@@ -1,0 +1,115 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/compose-spec/compose-spec/master/schema/compose-spec.json
+# =============================================================================
+# CompetitorRadar — Docker Compose（复用本地 Dify 基础设施）
+# =============================================================================
+# 前置条件: 本地 Dify 必须已启动 (docker compose up -d)
+# 启动: docker compose up -d
+# 停止: docker compose down
+# 日志: docker compose logs -f fastapi-app
+# =============================================================================
+#
+# 网络说明:
+#   - 本 compose 会加入 Dify 的 docker_default 网络（external: true）
+#   - PostgreSQL 和 Redis 直接复用 Dify 已有实例
+#   - CompetitorRadar 使用独立的 database（competitor_radar），与 Dify 数据隔离
+#   - 如果网络名称不匹配，请修改下方 dify-net 的 name 字段
+#
+# =============================================================================
+
+services:
+  # ===========================================================================
+  # FastAPI 应用
+  # ===========================================================================
+  fastapi-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: competitor-radar-api
+    # 单 worker（内存态调度器在多 worker 下会各自维护一份，导致监控任务不一致）
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+    ports:
+      - "${FASTAPI_PORT:-8000}:8000"
+    env_file:
+      - .env
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    volumes:
+      - ./app:/app/app:ro
+      - reports_data:/app/reports
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    networks:
+      - competitor-radar-net
+      - dify-net
+
+  # ===========================================================================
+  # Celery Worker（异步采集任务）
+  # ===========================================================================
+  celery-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: competitor-radar-worker
+    command: celery -A app.services.celery_app worker --loglevel=info --concurrency=4
+    env_file:
+      - .env
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    volumes:
+      - reports_data:/app/reports
+    restart: unless-stopped
+    networks:
+      - competitor-radar-net
+      - dify-net
+
+  # ===========================================================================
+  # Qdrant 向量数据库（唯一自建的基础设施）
+  # ===========================================================================
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: competitor-radar-qdrant
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q '00000000:18BD' /proc/net/tcp || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - competitor-radar-net
+
+# ===========================================================================
+# 数据卷（仅 Qdrant + 报告输出）
+# ===========================================================================
+volumes:
+  qdrant_data:
+    driver: local
+  reports_data:
+    driver: local
+
+# ===========================================================================
+# 网络
+# ===========================================================================
+networks:
+  # 内部通信网络
+  competitor-radar-net:
+    driver: bridge
+
+  # 接入 Dify 的网络，复用其 PostgreSQL 和 Redis
+  # 默认名称 docker_default = Dify docker-compose 项目名(docker) + _default
+  # 如果你的 Dify 网络名称不同，运行 `docker network ls` 查看后修改
+  dify-net:
+    external: true
+    name: docker_default

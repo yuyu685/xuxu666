@@ -1,0 +1,213 @@
+"""FastAPI 应用入口 — CompetitorRadar 智能竞品分析助手。
+
+启动: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+"""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.router import api_router
+from app.config import settings
+from app.database import check_db_connection
+
+# ---------------------------------------------------------------------------
+# 日志配置
+# ---------------------------------------------------------------------------
+
+logging.basicConfig(
+    level=getattr(logging, settings.app_log_level, logging.INFO),
+    format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# 生命周期
+# ---------------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """FastAPI 应用生命周期管理。
+
+    启动:
+    - 验证数据库连接
+    - 初始化 Qdrant collection
+    - 启动定时调度器
+
+    关闭:
+    - 关闭调度器
+    - 清理连接
+    """
+    # === 启动 ===
+    logger.info("CompetitorRadar %s starting (env=%s)", settings.app_version, settings.app_env)
+
+    # 数据库连接检查
+    db_ok = await check_db_connection()
+    if not db_ok:
+        logger.warning("Database connection failed — check PostgreSQL settings")
+
+    # 初始化 Qdrant collection
+    try:
+        from app.services.vector_store_service import VectorStoreService
+        vs = VectorStoreService()
+        await vs.ensure_collection()
+        info = await vs.collection_info()
+        logger.info("Qdrant collection ready: %s", info)
+    except Exception as exc:
+        logger.warning("Qdrant init failed (non-fatal): %s", exc)
+
+    # 启动定时调度器
+    try:
+        from app.api.v1.monitor import get_scheduler
+        get_scheduler()  # 自动启动
+        logger.info("Scheduler started")
+    except Exception as exc:
+        logger.warning("Scheduler init failed (non-fatal): %s", exc)
+
+    yield  # === 应用运行中 ===
+
+    # === 关闭 ===
+    try:
+        from app.api.v1.monitor import _scheduler
+        if _scheduler is not None:
+            _scheduler.shutdown(wait=False)
+            logger.info("Scheduler shutdown")
+    except Exception:
+        pass
+
+    logger.info("CompetitorRadar shutdown complete")
+
+
+# ---------------------------------------------------------------------------
+# FastAPI 应用实例
+# ---------------------------------------------------------------------------
+
+app = FastAPI(
+    title=settings.app_name,
+    version=settings.app_version,
+    description="智能竞品分析助手 — 基于 LangChain + LangGraph + Firecrawl 的多维度竞品分析系统",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    lifespan=lifespan,
+)
+
+# ---------------------------------------------------------------------------
+# 中间件
+# ---------------------------------------------------------------------------
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # 开发环境允许所有来源，生产环境应限制
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------------------------------------------------------------------------
+# API Key 鉴权中间件（纯 ASGI，无第三方依赖）
+# ---------------------------------------------------------------------------
+@app.middleware("http")
+async def api_key_middleware(request, call_next):
+    """检查 X-API-Key 请求头。
+
+    - settings.api_auth_key 为空时（开发环境），放行所有请求。
+    - 设置后，/health 和 /docs 等公开路径免校验，其余需要 X-API-Key。
+    """
+    from fastapi.responses import JSONResponse
+
+    PUBLIC_PATHS = {"/", "/health", "/docs", "/redoc", "/openapi.json"}
+
+    if request.url.path in PUBLIC_PATHS:
+        return await call_next(request)
+
+    if not settings.api_auth_key:
+        # 未配置鉴权 key，放行
+        return await call_next(request)
+
+    api_key = request.headers.get("X-API-Key", "")
+    if api_key != settings.api_auth_key:
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "无效的 API Key，请在 X-API-Key 请求头中提供正确的 Key"},
+        )
+
+    return await call_next(request)
+
+
+# ---------------------------------------------------------------------------
+# 路由
+# ---------------------------------------------------------------------------
+
+app.include_router(api_router)
+
+# 用户界面（首页）
+from app.ui import router as ui_router  # noqa: E402
+
+app.include_router(ui_router)
+
+
+# ---------------------------------------------------------------------------
+# 健康检查
+# ---------------------------------------------------------------------------
+
+@app.get("/health", tags=["系统"])
+async def health_check() -> dict:
+    """健康检查端点。
+
+    Returns:
+        dict: {"status": "ok", "version": "...", "checks": {...}}
+    """
+    checks = {
+        "database": await check_db_connection(),
+        "qdrant": False,
+        "scheduler": False,
+    }
+
+    # Qdrant
+    try:
+        from app.services.vector_store_service import VectorStoreService
+        vs = VectorStoreService()
+        info = await vs.collection_info()
+        checks["qdrant"] = "error" not in info
+    except Exception:
+        checks["qdrant"] = False
+
+    # Scheduler
+    try:
+        from app.api.v1.monitor import _scheduler
+        checks["scheduler"] = _scheduler is not None
+    except Exception:
+        checks["scheduler"] = False
+
+    all_ok = all(checks.values())
+
+    return {
+        "status": "ok" if all_ok else "degraded",
+        "app": settings.app_name,
+        "version": settings.app_version,
+        "environment": settings.app_env,
+        "checks": checks,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 启动入口（直接 python app/main.py 时可用）
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "app.main:app",
+        host="0.0.0.0",
+        port=settings.fastapi_port,
+        reload=settings.app_debug,
+        log_level=settings.app_log_level.lower(),
+    )

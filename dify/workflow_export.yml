@@ -1,0 +1,511 @@
+# =============================================================================
+# CompetitorRadar — Dify 对话工作流定义
+# =============================================================================
+# 导入方式: Dify 控制台 → 工作室 → 导入 DSL
+# 适配 Dify 1.0+ 版本
+#
+# 工作流流程:
+#   用户输入 → 意图识别 → 参数提取 → HTTP调用FastAPI
+#       → 条件分支(成功/失败) → 报告格式化 → 输出
+#
+# 各节点说明见内联注释。
+# =============================================================================
+
+app:
+  description: CompetitorRadar 智能竞品分析助手 — 对话式竞品分析入口
+  icon: 🔍
+  icon_background: '#2563EB'
+  mode: advanced-chat
+  name: CompetitorRadar
+  use_icon_as_answer_icon: false
+
+# ---------------------------------------------------------------------------
+# 对话变量
+# ---------------------------------------------------------------------------
+conversation_variables:
+  - id: cv_last_task_id
+    name: last_task_id
+    value_type: string
+    description: 最近一次分析任务的 ID，用于查询进度
+    value: ""
+  - id: cv_last_report_id
+    name: last_report_id
+    value_type: string
+    description: 最近一次生成的报告 ID
+    value: ""
+
+# ---------------------------------------------------------------------------
+# 工作流图
+# ---------------------------------------------------------------------------
+workflow:
+  conversation_variables:
+    - id: cv_last_task_id
+      name: last_task_id
+      type: string
+      value: ""
+    - id: cv_last_report_id
+      name: last_report_id
+      type: string
+      value: ""
+
+  # 运行时环境变量（从 Dify 环境变量注入）
+  environment_variables:
+    - id: fastapi_base_url
+      name: FASTAPI_BASE_URL
+      value_type: string
+      description: CompetitorRadar FastAPI 服务地址（Docker 内: http://competitor-radar-api:8000）
+      value: http://host.docker.internal:8000
+    - id: fastapi_timeout
+      name: FASTAPI_TIMEOUT
+      value_type: number
+      value: 300
+      description: FastAPI 请求超时时间（秒）
+
+  # 节点定义
+  graph:
+    nodes:
+      # =======================================================================
+      # 节点 1: 开始 — 接收用户输入
+      # =======================================================================
+      - id: start
+        type: start
+        position: { x: 400, y: 50 }
+        data:
+          title: 开始
+          desc: 用户输入分析需求
+          variables:
+            - variable: user_query
+              label: 用户输入
+              type: paragraph
+              required: true
+              max_length: 2000
+
+      # =======================================================================
+      # 节点 2: 意图识别 — 判断用户意图
+      # =======================================================================
+      - id: intent_recognition
+        type: llm
+        position: { x: 400, y: 200 }
+        data:
+          title: 意图识别
+          desc: 判断用户是想做分析、查进度、还是看报告
+          model:
+            provider: openai
+            name: gpt-4o-mini
+            mode: chat
+            completion_params:
+              temperature: 0.1
+              max_tokens: 200
+          prompt_template:
+            - role: system
+              text: |
+                你是一个意图分类器。根据用户输入，输出以下 JSON：
+                {
+                  "intent": "analyze | check_status | list_reports | get_report | unknown",
+                  "reason": "一句话说明判断依据"
+                }
+
+                意图说明：
+                - analyze: 用户想进行新的竞品分析（提到了竞品名称或分析请求）
+                - check_status: 用户想查询某个任务的进度
+                - list_reports: 用户想查看历史报告列表
+                - get_report: 用户想查看某份具体报告
+                - unknown: 无法判断意图
+            - role: user
+              text: "{{#start.user_query#}}"
+          output_schema:
+            type: object
+            properties:
+              intent: { type: string, enum: [analyze, check_status, list_reports, get_report, unknown] }
+              reason: { type: string }
+          memory:
+            window:
+              enabled: true
+              size: 5
+
+      # =======================================================================
+      # 节点 3: 参数提取 — 从用户输入中提取分析参数
+      # =======================================================================
+      - id: parameter_extraction
+        type: llm
+        position: { x: 400, y: 380 }
+        data:
+          title: 参数提取
+          desc: 从对话中提取竞品名称、URL、分析重点
+          model:
+            provider: openai
+            name: gpt-4o-mini
+            mode: chat
+            completion_params:
+              temperature: 0.1
+              max_tokens: 500
+          prompt_template:
+            - role: system
+              text: |
+                从用户输入中提取竞品分析参数。输出 JSON。
+
+                已知竞品 URL 映射（可据此推断 URL）：
+                - Notion: https://www.notion.so
+                - Airtable: https://airtable.com
+                - Monday: https://monday.com
+                - ClickUp: https://clickup.com
+                - Asana: https://asana.com
+                - Trello: https://trello.com
+                - Linear: https://linear.app
+                - Jira: https://www.atlassian.com/software/jira
+                - Confluence: https://www.atlassian.com/software/confluence
+                - Slack: https://slack.com
+                - Teams: https://www.microsoft.com/microsoft-teams
+                - Zoom: https://zoom.us
+                - Figma: https://www.figma.com
+                - Canva: https://www.canva.com
+
+                如果用户只给了竞品名称没有 URL，尝试从已知映射中查找。
+                如果找不到 URL，标注 need_url_confirmation: true。
+
+                输出 JSON 结构：
+                {
+                  "competitors": [{"name": "竞品名", "url": "URL"}],
+                  "focus": "分析重点，默认'全方位分析'",
+                  "model": "gpt-4o",
+                  "need_url_confirmation": false,
+                  "missing_info": "如有缺失信息，在此说明"
+                }
+            - role: user
+              text: "{{#start.user_query#}}"
+          output_schema:
+            type: object
+            properties:
+              competitors:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    url: { type: string }
+              focus: { type: string }
+              model: { type: string, enum: [gpt-4o, deepseek-chat, qwen-max] }
+              need_url_confirmation: { type: boolean }
+              missing_info: { type: string }
+            required: [competitors, focus]
+          memory:
+            window:
+              enabled: true
+              size: 5
+
+      # =======================================================================
+      # 节点 4: URL 确认检查
+      # =======================================================================
+      - id: url_check
+        type: if-else
+        position: { x: 400, y: 560 }
+        data:
+          title: URL 是否完整？
+          desc: 检查是否需要向用户确认 URL
+          conditions:
+            - variable: "{{#parameter_extraction.output.need_url_confirmation#}}"
+              comparison_operator: is
+              value: true
+
+      # =======================================================================
+      # 节点 5: 请求用户确认 URL
+      # =======================================================================
+      - id: ask_url_confirmation
+        type: answer
+        position: { x: 100, y: 720 }
+        data:
+          title: 确认 URL
+          desc: 请用户提供缺失的 URL
+          answer: |
+            我在已知库中没找到以下竞品的 URL，请补充：
+
+            {{#parameter_extraction.output.missing_info#}}
+
+            请用格式：`竞品名: https://...` 提供 URL 后继续。
+
+      # =======================================================================
+      # 节点 6: HTTP 调用 — 触发 fastapi 分析
+      # =======================================================================
+      - id: call_analyze_api
+        type: http-request
+        position: { x: 400, y: 720 }
+        data:
+          title: 触发分析
+          desc: 调用 CompetitorRadar FastAPI 启动分析
+          method: post
+          url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/analyze"
+          authorization:
+            type: no-auth
+          headers: "Content-Type: application/json"
+          body:
+            type: json
+            data: |
+              {
+                "competitors": {{#parameter_extraction.output.competitors#}},
+                "focus": "{{#parameter_extraction.output.focus#}}",
+                "model": "{{#parameter_extraction.output.model#}}"
+              }
+          timeout:
+            connect: 10
+            read: "{{#env.FASTAPI_TIMEOUT#}}"
+            write: 30
+          error_handle_mode: terminated
+
+      # =======================================================================
+      # 节点 7: 判断 API 调用结果
+      # =======================================================================
+      - id: check_api_response
+        type: if-else
+        position: { x: 400, y: 900 }
+        data:
+          title: API 调用成功？
+          desc: 检查 FastAPI 返回状态
+          conditions:
+            - variable: "{{#call_analyze_api.status_code#}}"
+              comparison_operator: in
+              value: [200, 201]
+
+      # =======================================================================
+      # 节点 8: 开始分析成功提示 + 启动轮询
+      # =======================================================================
+      - id: analysis_started
+        type: answer
+        position: { x: 400, y: 1080 }
+        data:
+          title: 分析已启动
+          desc: 告知用户任务已创建
+          answer: |
+            ✅ 竞品分析任务已启动！
+
+            📋 **任务 ID**: `{{#call_analyze_api.body.task_id#}}`
+            📊 **竞品数量**: {{#parameter_extraction.output.competitors.length#}}
+            🎯 **分析重点**: {{#parameter_extraction.output.focus#}}
+            🤖 **模型**: {{#parameter_extraction.output.model#}}
+
+            我正在为你采集竞品数据并进行深度分析，预计需要 2-5 分钟。
+
+            你可以：
+            - 输入「**查询进度**」查看分析状态
+            - 等待完成后自动返回报告
+
+            现在开始执行...
+
+      # =======================================================================
+      # 节点 9: API 失败处理
+      # =======================================================================
+      - id: api_error
+        type: answer
+        position: { x: 750, y: 900 }
+        data:
+          title: 服务异常
+          desc: 告知用户 API 调用失败
+          answer: |
+            ❌ 分析服务暂时不可用。
+
+            错误代码: `{{#call_analyze_api.status_code#}}`
+            错误信息: {{#call_analyze_api.body#}}
+
+            可能原因：
+            - CompetitorRadar 服务未启动
+            - API Key 配置错误
+            - 网络连接问题
+
+            请检查服务状态后重试。输入 `健康检查` 可查看服务状态。
+
+      # =======================================================================
+      # 节点 10: 查进度 — 调用 GET /analyze/{task_id}
+      # =======================================================================
+      - id: check_status
+        type: http-request
+        position: { x: 400, y: 1260 }
+        data:
+          title: 查询分析进度
+          desc: 轮询 FastAPI 获取任务状态
+          method: get
+          url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/analyze/{{#conversation_variables.cv_last_task_id#}}"
+          authorization:
+            type: no-auth
+          timeout:
+            connect: 5
+            read: 15
+            write: 5
+          error_handle_mode: terminated
+
+      # =======================================================================
+      # 节点 11: 进度格式化输出
+      # =======================================================================
+      - id: format_progress
+        type: llm
+        position: { x: 400, y: 1440 }
+        data:
+          title: 格式化进度
+          desc: 将进度数据转化为友好的中文回复
+          model:
+            provider: openai
+            name: gpt-4o-mini
+            mode: chat
+            completion_params:
+              temperature: 0.3
+              max_tokens: 400
+          prompt_template:
+            - role: system
+              text: |
+                你是进度汇报助手。根据任务状态生成友好的中文回复。
+
+                规则：
+                - status=pending: "排队中，马上开始..."
+                - status=running, progress<50: "正在采集竞品数据...（{progress}%）"
+                - status=running, progress>=50: "数据分析中...（{progress}%）"
+                - status=completed: "✅ 分析完成！报告 ID: {report_id}"
+                - status=failed: "❌ 分析失败: {error}"
+
+                如果是 completed 且有 report_id，提醒用户可以输入「查看报告」看详情。
+            - role: user
+              text: |
+                status: {{#check_status.body.status#}}
+                progress: {{#check_status.body.progress#}}
+                report_id: {{#check_status.body.report_id#}}
+                error: {{#check_status.body.error#}}
+          memory:
+            window:
+              enabled: true
+              size: 3
+
+      # =======================================================================
+      # 节点 12: 查看报告 — 调用 GET /reports/{report_id}
+      # =======================================================================
+      - id: get_report_detail
+        type: http-request
+        position: { x: 400, y: 1620 }
+        data:
+          title: 获取报告
+          desc: 从 FastAPI 拉取报告详情
+          method: get
+          url: "{{#env.FASTAPI_BASE_URL#}}/api/v1/reports/{{#conversation_variables.cv_last_report_id#}}"
+          authorization:
+            type: no-auth
+          timeout:
+            connect: 5
+            read: 30
+            write: 5
+          error_handle_mode: terminated
+
+      # =======================================================================
+      # 节点 13: 报告摘要输出
+      # =======================================================================
+      - id: format_report_output
+        type: llm
+        position: { x: 400, y: 1800 }
+        data:
+          title: 格式化报告
+          desc: 生成报告摘要和可操作建议
+          model:
+            provider: openai
+            name: gpt-4o-mini
+            mode: chat
+            completion_params:
+              temperature: 0.3
+              max_tokens: 1000
+          prompt_template:
+            - role: system
+              text: |
+                你是报告摘要生成器。将完整报告精简为 3 个核心发现 + TOP 3 行动建议。
+
+                输出格式（Markdown）：
+                ## 📊 核心发现
+                1. **{发现1}** — 一句话
+                2. **{发现2}** — 一句话
+                3. **{发现3}** — 一句话
+
+                ## 📌 TOP 3 行动建议
+                1. **P1**: {行动}（投入: {effort} | 效果: {impact}）
+                2. **P2**: {行动}（投入: {effort} | 效果: {impact}）
+                3. **P3**: {行动}（投入: {effort} | 效果: {impact}）
+
+                ---
+                📄 [查看完整报告]({{#env.FASTAPI_BASE_URL#}}/api/v1/reports/{{#conversation_variables.cv_last_report_id#}})
+                📥 [下载 PDF]({{#env.FASTAPI_BASE_URL#}}/api/v1/reports/{{#conversation_variables.cv_last_report_id#}}/pdf)
+            - role: user
+              text: |
+                报告标题: {{#get_report_detail.body.title#}}
+                分析概览: {{#get_report_detail.body.structured_data.overview#}}
+                行动建议: {{#get_report_detail.body.structured_data.action_items#}}
+
+                （以上数据来自结构化分析结果 JSON）
+          memory:
+            window:
+              enabled: true
+              size: 3
+
+      # =======================================================================
+      # 节点 14: 结束
+      # =======================================================================
+      - id: end
+        type: end
+        position: { x: 400, y: 2000 }
+        data:
+          title: 结束
+          outputs:
+            - variable: result
+              type: string
+
+    # =======================================================================
+    # 边 — 连接所有节点
+    # =======================================================================
+    edges:
+      # 主流程
+      - source: start
+        target: intent_recognition
+        sourceHandle: source
+        targetHandle: target
+
+      # 意图路由（简化版：只处理 analyze 和 check_status）
+      # 如果意图是 analyze → 参数提取
+      - source: intent_recognition
+        target: parameter_extraction
+        sourceHandle: source
+        targetHandle: target
+
+      # 参数提取后 → URL 校验
+      - source: parameter_extraction
+        target: url_check
+        sourceHandle: source
+        targetHandle: target
+
+      # URL 不完整 → 要求确认
+      - source: url_check
+        target: ask_url_confirmation
+        sourceHandle: "true"
+        targetHandle: target
+
+      # URL 完整 → 调用分析 API
+      - source: url_check
+        target: call_analyze_api
+        sourceHandle: "false"
+        targetHandle: target
+
+      # 分析 API → 检查响应
+      - source: call_analyze_api
+        target: check_api_response
+        sourceHandle: source
+        targetHandle: target
+
+      # API 成功 → 启动成功提示
+      - source: check_api_response
+        target: analysis_started
+        sourceHandle: "true"
+        targetHandle: target
+
+      # API 失败 → 错误提示
+      - source: check_api_response
+        target: api_error
+        sourceHandle: "false"
+        targetHandle: target
+
+    # =======================================================================
+    # 视口配置
+    # =======================================================================
+    viewport:
+      x: 0
+      y: 0
+      zoom: 0.8
