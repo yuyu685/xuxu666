@@ -213,7 +213,9 @@ UI_HTML = r"""<!DOCTYPE html>
   </div>
 
   <div class="card" id="reports-card">
-    <h2>&#128196; 历史报告</h2>
+    <h2 style="display:flex;align-items:center;justify-content:space-between">&#128196; 历史报告
+      <button type="button" class="btn btn-sm" id="btn-refresh-reports" style="background:var(--primary-light);color:var(--primary)">&#10227; 刷新</button>
+    </h2>
     <ul class="report-list" id="report-list"><li style="color:var(--text-muted)">加载中...</li></ul>
   </div>
 
@@ -843,6 +845,11 @@ UI_HTML = r"""<!DOCTYPE html>
   loadMonitors();
   setInterval(checkHealth, 30000);
   setInterval(loadRunningTasks, 5000);  // 恢复/跟踪进行中任务
+  setInterval(loadReports, 60000);      // 定时刷新历史报告列表
+  $('btn-refresh-reports').addEventListener('click', function() {
+    loadReports();
+    toast('报告列表已刷新', 'success');
+  });
 
   // 目录折叠：点击标题切换展开/收起（事件委托）
   reportContent.addEventListener('click', function(e) {
