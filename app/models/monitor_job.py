@@ -15,6 +15,7 @@ from sqlalchemy import DateTime, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.config import settings
 from app.database import Base
 
 
@@ -58,7 +59,7 @@ class MonitorJob(Base):
     model_name: Mapped[str] = mapped_column(
         String(64),
         nullable=False,
-        default="gpt-4o-mini",
+        default=lambda: settings.llm_primary_model,
         comment="监控任务使用的 LLM 模型",
     )
     last_snapshot: Mapped[dict[str, Any] | None] = mapped_column(

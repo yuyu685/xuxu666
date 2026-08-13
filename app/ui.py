@@ -101,8 +101,14 @@ UI_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <div class="container">
+  <div class="container" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
     <h1>&#128269; CompetitorRadar <span>Beta</span></h1>
+    <div style="display:flex;align-items:center;gap:8px">
+      <label for="api-key" style="font-size:13px;color:var(--text-muted)">API Key</label>
+      <input type="password" id="api-key" placeholder="可选（配置 api_auth_key 后必填）"
+             style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;font-size:13px;width:220px"
+             autocomplete="off">
+    </div>
   </div>
 </header>
 
@@ -166,7 +172,7 @@ UI_HTML = r"""<!DOCTYPE html>
   <div class="report-detail" id="report-detail">
     <div style="display:flex;gap:8px;margin-bottom:12px;align-items:center">
       <button class="btn btn-sm btn-primary" id="btn-back">&#8592; 返回列表</button>
-      <a class="btn btn-sm" id="btn-pdf" style="background:var(--green);color:#fff;text-decoration:none" download>&#128196; 下载 PDF</a>
+      <button class="btn btn-sm" id="btn-pdf" style="background:var(--green);color:#fff">&#128196; 下载 PDF</button>
     </div>
     <div class="report-md" id="report-content"></div>
   </div>
@@ -197,6 +203,19 @@ UI_HTML = r"""<!DOCTYPE html>
   var reportsCard = $('reports-card');
   var toastEl = $('toast');
   var INTERVAL = null;
+  var currentReportId = null;
+
+  // ====== API 封装：统一携带 X-API-Key ======
+  function apiFetch(path, options) {
+    options = options || {};
+    options.headers = options.headers || {};
+    // 从 localStorage 读取 API Key（可能为空字符串；后端未配置 api_auth_key 时忽略该头）
+    options.headers['X-API-Key'] = localStorage.getItem('cr_api_key') || '';
+    if (options.body && !options.headers['Content-Type']) {
+      options.headers['Content-Type'] = 'application/json';
+    }
+    return fetch(path, options);
+  }
 
   // ====== Toast ======
   function toast(msg, type) {
@@ -216,7 +235,7 @@ UI_HTML = r"""<!DOCTYPE html>
 
   // ====== Health ======
   function checkHealth() {
-    fetch(API + '/health')
+    apiFetch(API + '/health')
       .then(function(r) { return r.json(); })
       .then(function(d) {
         $('svc-api').innerHTML = '<span class="status-dot green"></span>正常';
@@ -230,7 +249,7 @@ UI_HTML = r"""<!DOCTYPE html>
 
   // ====== Load Reports ======
   function loadReports() {
-    fetch(API + '/api/v1/reports?page=1&page_size=20')
+    apiFetch(API + '/api/v1/reports?page=1&page_size=20')
       .then(function(r) { return r.json(); })
       .then(function(d) {
         $('svc-total').textContent = d.total + ' 份';
@@ -326,9 +345,8 @@ UI_HTML = r"""<!DOCTYPE html>
     progressPct.textContent = '2%';
     resultLink.innerHTML = '';
 
-    fetch(API + '/api/v1/analyze', {
+    apiFetch(API + '/api/v1/analyze', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     })
     .then(function(r) {
@@ -363,7 +381,7 @@ UI_HTML = r"""<!DOCTYPE html>
 
     INTERVAL = setInterval(function() {
       attempts++;
-      fetch(API + '/api/v1/analyze/' + taskId)
+      apiFetch(API + '/api/v1/analyze/' + taskId)
         .then(function(r) { return r.json(); })
         .then(function(d) {
           var pct = Math.round(d.progress || 0);
@@ -634,11 +652,9 @@ UI_HTML = r"""<!DOCTYPE html>
     reportsCard.style.display = 'none';
     reportDetail.classList.add('active');
     reportContent.innerHTML = '<p>加载中...</p>';
-    // 设置 PDF 下载链接
-    var pdfBtn = $('btn-pdf');
-    if (pdfBtn) { pdfBtn.href = API + '/api/v1/reports/' + reportId + '/pdf'; }
+    currentReportId = reportId;
 
-    fetch(API + '/api/v1/reports/' + reportId)
+    apiFetch(API + '/api/v1/reports/' + reportId)
       .then(function(r) { return r.json(); })
       .then(function(d) {
         var logos = extractLogos(d);
@@ -667,7 +683,7 @@ UI_HTML = r"""<!DOCTYPE html>
 
   function deleteReport(reportId) {
     if (!confirm('确定删除这份报告吗？删除后不可恢复。')) { return; }
-    fetch(API + '/api/v1/reports/' + reportId, { method: 'DELETE' })
+    apiFetch(API + '/api/v1/reports/' + reportId, { method: 'DELETE' })
       .then(function(r) {
         if (!r.ok) { throw new Error('删除失败 HTTP ' + r.status); }
         return r.json();
@@ -681,9 +697,53 @@ UI_HTML = r"""<!DOCTYPE html>
       });
   }
 
+  // ====== 下载 PDF（用 fetch + blob 携带 API Key，普通 <a download> 带不了头） ======
+  function downloadPdf() {
+    if (!currentReportId) { return; }
+    var btn = $('btn-pdf');
+    btn.textContent = '⏳ 生成中...';
+    btn.disabled = true;
+
+    apiFetch(API + '/api/v1/reports/' + currentReportId + '/pdf')
+      .then(function(r) {
+        if (!r.ok) {
+          return r.json().then(function(d) {
+            throw new Error(d.detail || ('PDF 生成失败 HTTP ' + r.status));
+          });
+        }
+        return r.blob();
+      })
+      .then(function(blob) {
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'report_' + currentReportId.slice(0, 8) + '.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function() { URL.revokeObjectURL(url); }, 2000);
+        toast('PDF 已生成', 'success');
+      })
+      .catch(function(e) {
+        toast('PDF 下载失败: ' + e.message, 'error');
+      })
+      .finally(function() {
+        btn.textContent = '📄 下载 PDF';
+        btn.disabled = false;
+      });
+  }
+
+  // ====== API Key 恢复与保存 ======
+  var apiKeyInput = $('api-key');
+  apiKeyInput.value = localStorage.getItem('cr_api_key') || '';
+  apiKeyInput.addEventListener('input', function() {
+    localStorage.setItem('cr_api_key', this.value.trim());
+  });
+
   // ====== Init ======
   btnStart.addEventListener('click', startAnalysis);
   btnBack.addEventListener('click', closeReport);
+  $('btn-pdf').addEventListener('click', downloadPdf);
   checkHealth();
   loadReports();
   loadAlerts();
@@ -700,7 +760,7 @@ UI_HTML = r"""<!DOCTYPE html>
 
   // ====== Load monitor alerts ======
   function loadAlerts() {
-    fetch(API + '/api/v1/monitor/alerts?limit=20')
+    apiFetch(API + '/api/v1/monitor/alerts?limit=20')
       .then(function(r) { return r.json(); })
       .then(function(d) {
         if (!d.alerts || d.alerts.length === 0) { return; }

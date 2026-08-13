@@ -68,6 +68,7 @@ make up
 1. 构建 FastAPI 镜像
 2. 连接到 Dify 的 PostgreSQL 和 Redis（通过 `docker_default` 网络）
 3. 启动 Qdrant 向量数据库
+4. 启动 Celery Worker（执行定时监控的采集/分析/变化检测/通知）
 
 ### 3. 初始化数据库
 
@@ -139,6 +140,16 @@ LLM_FALLBACK_PROVIDER=deepseek   # 主模型失败自动切换
 LLM_FALLBACK_MODEL=deepseek-chat
 ```
 
+### API 鉴权
+
+```bash
+# .env
+API_AUTH_KEY=your-secret-key   # 留空则关闭鉴权
+```
+
+设置 `API_AUTH_KEY` 后，除 `/health`、`/docs`、首页外的所有接口都需要 `X-API-Key` 请求头。
+Web UI 顶部已提供 API Key 输入框（保存在浏览器 localStorage），填一次即可正常使用。
+
 ### 定时监控 Cron 表达式
 
 ```
@@ -146,6 +157,14 @@ LLM_FALLBACK_MODEL=deepseek-chat
 0 */6 * * *  # 每 6 小时
 0 9 1 * *    # 每月 1 日上午 9:00
 ```
+
+### 定时监控机制说明
+
+- 监控任务配置与历史快照**持久化到 PostgreSQL**（`monitor_jobs` 表），容器重启后自动恢复
+- 定时触发后，调度器把任务**投递到 Celery Worker** 执行：采集 → 分析 → 变化检测 → 快照落库 → 飞书/钉钉通知
+- 变化检测规则：价格变动 >15%、新功能上线、评分变化 ≥1 分、融资/并购新闻
+- 监控任务默认使用 `.env` 配置的**主模型**（`LLM_PRIMARY_MODEL`），非硬编码
+- 创建监控：`POST /api/v1/monitor`；删除：`DELETE /api/v1/monitor/{job_id}`（Web UI 暂未提供入口，用 curl 或 Dify 调用）
 
 ### Makefile 常用命令
 

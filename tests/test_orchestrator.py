@@ -112,3 +112,16 @@ class TestChangeDetection:
         changes = SchedulerService._detect_changes(curr, {})
         # 价格和新功能都需要历史基线，首轮应为空
         assert changes == []
+
+    def test_first_run_funding_news_not_reported(self):
+        """首轮新闻即便含融资关键词也不误报（基线建立前不是变化）。"""
+        curr = {"Notion": {"latest_news": [{"title": "Notion 完成 C 轮融资"}]}}
+        changes = SchedulerService._detect_changes(curr, {})
+        assert changes == []
+
+    def test_funding_news_same_as_baseline_not_reported(self):
+        """与历史基线相同的融资新闻不重复告警。"""
+        curr = {"Notion": {"latest_news": [{"title": "Notion 完成 C 轮融资"}]}}
+        prev = {"Notion": {"latest_news": [{"title": "Notion 完成 C 轮融资"}]}}
+        changes = SchedulerService._detect_changes(curr, prev)
+        assert not [c for c in changes if c["type"] == "funding_event"]

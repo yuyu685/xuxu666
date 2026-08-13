@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from datetime import datetime, timezone
 from typing import Any
@@ -38,7 +37,8 @@ class MonitorConfig(BaseModel):
     schedule_cron: str  # "0 9 * * 1"
     notify_channels: list[str] = Field(default_factory=list)  # ["feishu", "dingtalk"]
     focus: str = "变化监控"
-    model_name: str = "gpt-4o-mini"  # 监控任务用轻量模型降低成本
+    # 默认用配置的主模型（不要硬编码 gpt-* —— 部署环境未必配了 OpenAI key）
+    model_name: str = Field(default_factory=lambda: settings.llm_primary_model)
     created_at: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
@@ -78,7 +78,8 @@ class SchedulerService:
                 "misfire_grace_time": 300,  # 错过 5 分钟内仍执行
             },
         )
-        self._previous_snapshots: dict[str, dict[str, Any]] = {}  # job_id → 上一轮结果
+        # 注意：历史快照不保存在内存中，统一以数据库 monitor_jobs.last_snapshot 为基线
+        #（调度器与 worker 是不同进程，内存快照无法共享）
 
     # -----------------------------------------------------------------------
     # 生命周期
@@ -173,8 +174,6 @@ class SchedulerService:
         except Exception:
             removed_from_scheduler = False
 
-        self._previous_snapshots.pop(job_id, None)
-
         removed_from_db = await self._delete_job(job_id)
 
         if removed_from_scheduler or removed_from_db:
@@ -220,9 +219,6 @@ class SchedulerService:
             except Exception as exc:
                 logger.error("Failed to restore monitor %s: %s", row.id, exc)
                 continue
-
-            if row.last_snapshot:
-                self._previous_snapshots[str(row.id)] = row.last_snapshot
 
         logger.info("Restored %d/%d persisted monitors", restored, len(rows))
         return restored
@@ -318,6 +314,38 @@ class SchedulerService:
             return False
 
     @staticmethod
+    async def _load_snapshot(job_id: str) -> dict[str, Any]:
+        """从数据库读取监控任务的历史快照（变化检测基线）。
+
+        Args:
+            job_id: 监控任务 ID。
+
+        Returns:
+            dict: 上一轮采集结果 {竞品名: 采集数据}，无历史返回空 dict。
+        """
+        from uuid import UUID
+
+        from app.database import async_session_factory
+        from app.models.monitor_job import MonitorJob
+        from sqlalchemy import select
+
+        try:
+            uid = UUID(job_id)
+        except ValueError:
+            return {}
+
+        try:
+            async with async_session_factory() as session:
+                result = await session.execute(
+                    select(MonitorJob).where(MonitorJob.id == uid)
+                )
+                row = result.scalar_one_or_none()
+                return dict(row.last_snapshot or {}) if row else {}
+        except Exception as exc:
+            logger.error("Failed to load snapshot for job %s: %s", job_id, exc)
+            return {}
+
+    @staticmethod
     async def _update_snapshot(job_id: str, snapshot: dict[str, Any]) -> None:
         """更新数据库中监控任务的历史快照和最近执行时间。"""
         from uuid import UUID
@@ -348,52 +376,24 @@ class SchedulerService:
     # 监控执行逻辑
     # -----------------------------------------------------------------------
 
-    async def _execute_monitor(self, config: MonitorConfig) -> None:
-        """执行一次监控采集 → 对比 → 通知。
+    def _execute_monitor(self, config: MonitorConfig) -> None:
+        """调度器触发入口 — 把监控任务投递到 Celery worker 执行。
+
+        实际执行（采集 → 分析 → 变化检测 → 快照落库 → 通知）在
+        `run_monitor_task` 中完成，避免阻塞调度器进程。
 
         Args:
             config: 监控任务配置。
         """
-        logger.info("Monitor executing: %s", config.job_id)
+        logger.info("Monitor triggered, dispatching: %s", config.job_id)
 
         try:
-            # 1. 重新采集
-            from app.agents.orchestrator import CompetitorAnalysisOrchestrator
+            from app.services.celery_tasks import run_monitor_task
 
-            orchestrator = CompetitorAnalysisOrchestrator()
-            result = await orchestrator.run(
-                competitors=config.competitors,
-                focus=config.focus,
-                model_name=config.model_name,
-            )
-
-            if result.get("status") != "completed":
-                logger.warning("Monitor %s: collection incomplete", config.job_id)
-                return
-
-            # 2. 对比历史快照，检测变化
-            current_data = result.get("collected_data", {})
-            previous_data = self._previous_snapshots.get(config.job_id, {})
-
-            changes = self._detect_changes(current_data, previous_data)
-
-            # 3. 保存当前快照（内存 + 数据库，保证重启后仍有历史基线）
-            self._previous_snapshots[config.job_id] = current_data
-            await self._update_snapshot(config.job_id, current_data)
-
-            # 4. 有变化时：存数据库 + 推送通知
-            if changes:
-                await self._save_alerts(config.job_id, changes)
-                await self._send_notifications(
-                    config=config,
-                    changes=changes,
-                    job_id=config.job_id,
-                )
-            else:
-                logger.info("Monitor %s: no significant changes detected", config.job_id)
-
+            run_monitor_task.delay(config.model_dump())
+            logger.info("Monitor %s dispatched to Celery", config.job_id)
         except Exception as exc:
-            logger.error("Monitor %s execution failed: %s", config.job_id, exc)
+            logger.error("Failed to dispatch monitor %s: %s", config.job_id, exc)
 
     @staticmethod
     async def _save_alerts(job_id: str, changes: list[dict[str, Any]]) -> None:
@@ -444,6 +444,10 @@ class SchedulerService:
             list[dict]: 检测到的变化列表。
         """
         changes: list[dict[str, Any]] = []
+
+        # 首轮无历史基线：所有"新内容"都是基线本身，不构成变化，直接不对比
+        if not previous:
+            return changes
 
         for comp_name, curr_data in current.items():
             prev = previous.get(comp_name, {})
@@ -606,13 +610,13 @@ class SchedulerService:
     # 通知推送
     # -----------------------------------------------------------------------
 
+    @staticmethod
     async def _send_notifications(
-        self,
         config: MonitorConfig,
         changes: list[dict[str, Any]],
         job_id: str,
     ) -> None:
-        """向配置的通知渠道推送变化摘要。
+        """向配置的通知渠道推送变化摘要（静态方法，供 Celery worker 调用）。
 
         Args:
             config: 监控配置。
@@ -640,11 +644,11 @@ class SchedulerService:
 
         # 飞书通知
         if "feishu" in config.notify_channels and settings.feishu_webhook_url:
-            await self._send_feishu(settings.feishu_webhook_url, summary)
+            await SchedulerService._send_feishu(settings.feishu_webhook_url, summary)
 
         # 钉钉通知
         if "dingtalk" in config.notify_channels and settings.dingtalk_webhook_url:
-            await self._send_dingtalk(settings.dingtalk_webhook_url, summary)
+            await SchedulerService._send_dingtalk(settings.dingtalk_webhook_url, summary)
 
         logger.info("Notifications sent for %s: %d changes", job_id, len(changes))
 
