@@ -32,19 +32,20 @@ class TestAnalyzeEndpoint:
     """POST /api/v1/analyze 和 GET /api/v1/analyze/{id}。"""
 
     @pytest.mark.asyncio
-    async def test_trigger_analysis_returns_201(self, async_client, sample_analyze_request):
+    async def test_trigger_analysis_returns_201(self, async_client, db_override, sample_analyze_request):
         """触发分析返回 201 和 task_id。"""
-        # Mock 数据库操作 — 避免真实数据库交互
-        with patch("app.api.v1.analyze.AnalysisTask", autospec=True):
-            with patch("app.api.v1.analyze.AsyncSession", autospec=True):
-                response = await async_client.post(
-                    "/api/v1/analyze",
-                    json=sample_analyze_request,
-                )
+        # mock 掉后台执行函数，避免 BackgroundTasks 触碰真实数据库
+        with patch("app.api.v1.analyze._execute_analysis", new_callable=AsyncMock):
+            response = await async_client.post(
+                "/api/v1/analyze",
+                json=sample_analyze_request,
+            )
 
-        # 注意：如果数据库 mock 不完整，可能会 500。
-        # 这里验证请求格式校验通过即可。
-        assert response.status_code in (201, 500)  # 500 表示 mock 不足但格式正确
+        assert response.status_code == 201
+        data = response.json()
+        assert "task_id" in data
+        assert data["status"] == "pending"
+        db_override.add.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_trigger_analysis_validates_input(self, async_client):
@@ -73,12 +74,16 @@ class TestAnalyzeEndpoint:
         assert response.status_code == 422
 
     @pytest.mark.asyncio
-    async def test_get_nonexistent_task(self, async_client):
+    async def test_get_nonexistent_task(self, async_client, db_override):
         """查询不存在的任务返回 404。"""
+        result_mock = MagicMock()
+        result_mock.scalar_one_or_none.return_value = None
+        db_override.execute.return_value = result_mock
+
         response = await async_client.get(
             "/api/v1/analyze/00000000-0000-0000-0000-000000000000"
         )
-        assert response.status_code in (404, 500)  # 500 表示数据库 mock 不足
+        assert response.status_code == 404
 
 
 class TestMonitorEndpoint:
@@ -88,7 +93,7 @@ class TestMonitorEndpoint:
     async def test_create_monitor_valid(self, async_client, sample_monitor_request):
         """创建监控任务返回 201。"""
         with patch("app.api.v1.monitor.get_scheduler") as mock_sched:
-            mock_sched.return_value.add_monitor.return_value = "job-123"
+            mock_sched.return_value.add_monitor = AsyncMock(return_value="job-123")
             response = await async_client.post(
                 "/api/v1/monitor",
                 json=sample_monitor_request,
@@ -102,7 +107,7 @@ class TestMonitorEndpoint:
     async def test_create_monitor_invalid_cron(self, async_client):
         """无效 Cron 表达式可从 Python 层面捕获（APScheduler 会在 add_job 时抛异常）。"""
         with patch("app.api.v1.monitor.get_scheduler") as mock_sched:
-            mock_sched.return_value.add_monitor.side_effect = ValueError("Invalid cron")
+            mock_sched.return_value.add_monitor = AsyncMock(side_effect=ValueError("Invalid cron"))
             response = await async_client.post(
                 "/api/v1/monitor",
                 json={
@@ -117,9 +122,9 @@ class TestMonitorEndpoint:
     async def test_list_monitors(self, async_client):
         """列出监控返回列表。"""
         with patch("app.api.v1.monitor.get_scheduler") as mock_sched:
-            mock_sched.return_value.list_monitors.return_value = [
+            mock_sched.return_value.list_monitors = AsyncMock(return_value=[
                 {"id": "job-1", "name": "test", "next_run": "2024-01-01", "trigger": "cron"},
-            ]
+            ])
             response = await async_client.get("/api/v1/monitor")
 
         assert response.status_code == 200
@@ -130,7 +135,7 @@ class TestMonitorEndpoint:
     async def test_delete_monitor(self, async_client):
         """删除监控返回成功。"""
         with patch("app.api.v1.monitor.get_scheduler") as mock_sched:
-            mock_sched.return_value.remove_monitor.return_value = True
+            mock_sched.return_value.remove_monitor = AsyncMock(return_value=True)
             response = await async_client.delete("/api/v1/monitor/job-123")
 
         assert response.status_code == 200
@@ -140,7 +145,7 @@ class TestMonitorEndpoint:
     async def test_delete_nonexistent_monitor(self, async_client):
         """删除不存在的监控返回 404。"""
         with patch("app.api.v1.monitor.get_scheduler") as mock_sched:
-            mock_sched.return_value.remove_monitor.return_value = False
+            mock_sched.return_value.remove_monitor = AsyncMock(return_value=False)
             response = await async_client.delete("/api/v1/monitor/nonexistent")
 
         assert response.status_code == 404
@@ -150,22 +155,32 @@ class TestReportsEndpoint:
     """GET /api/v1/reports。"""
 
     @pytest.mark.asyncio
-    async def test_list_reports_empty(self, async_client):
+    async def test_list_reports_empty(self, async_client, db_override):
         """空报告列表返回 200。"""
-        # Mock 数据库查询
-        with patch("app.api.v1.reports.select", autospec=True):
-            response = await async_client.get("/api/v1/reports?page=1&page_size=10")
+        count_result = MagicMock()
+        count_result.scalar.return_value = 0
+        list_result = MagicMock()
+        list_result.scalars.return_value.all.return_value = []
+        db_override.execute.side_effect = [count_result, list_result]
 
-        # 数据库连接不可用时返回 500，结构上正确
-        assert response.status_code in (200, 500)
+        response = await async_client.get("/api/v1/reports?page=1&page_size=10")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 0
+        assert data["items"] == []
 
     @pytest.mark.asyncio
-    async def test_get_nonexistent_report(self, async_client):
+    async def test_get_nonexistent_report(self, async_client, db_override):
         """查询不存在的报告返回 404。"""
+        result_mock = MagicMock()
+        result_mock.scalar_one_or_none.return_value = None
+        db_override.execute.return_value = result_mock
+
         response = await async_client.get(
             "/api/v1/reports/00000000-0000-0000-0000-000000000000"
         )
-        assert response.status_code in (404, 500)
+        assert response.status_code == 404
 
     @pytest.mark.asyncio
     async def test_list_reports_validates_pagination(self, async_client):

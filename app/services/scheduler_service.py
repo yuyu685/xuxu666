@@ -5,6 +5,7 @@
 - 对比历史快照，检测关键变化
 - 变化检测规则: 价格 >15%、新功能上线、重大负面舆情、融资/并购
 - 变更摘要推送到飞书/钉钉 Webhook
+- 监控任务配置与历史快照持久化到 PostgreSQL，容器重启后自动恢复
 """
 
 from __future__ import annotations
@@ -103,14 +104,14 @@ class SchedulerService:
     # 监控任务管理
     # -----------------------------------------------------------------------
 
-    def add_monitor(self, config: MonitorConfig) -> str:
-        """添加一个定时监控任务。
+    def _register_job(self, config: MonitorConfig) -> None:
+        """把监控任务注册进内存调度器（不写数据库）。
 
         Args:
             config: 监控任务配置。
 
-        Returns:
-            str: 任务 ID (job_id)。
+        Raises:
+            ValueError: Cron 表达式无效。
         """
         trigger = CronTrigger.from_crontab(config.schedule_cron)
 
@@ -123,6 +124,32 @@ class SchedulerService:
             replace_existing=True,
         )
 
+    async def add_monitor(self, config: MonitorConfig) -> str:
+        """添加一个定时监控任务（注册到调度器并持久化到数据库）。
+
+        Args:
+            config: 监控任务配置。
+
+        Returns:
+            str: 任务 ID (job_id)。
+
+        Raises:
+            ValueError: Cron 表达式无效（此时不会写数据库）。
+        """
+        # 先注册（校验 Cron），失败则不落库
+        self._register_job(config)
+
+        try:
+            await self._persist_job(config)
+        except Exception as exc:
+            # 持久化失败时回滚调度器注册，避免出现"内存有任务、数据库没有"的不一致
+            logger.error("Failed to persist monitor %s: %s", config.job_id, exc)
+            try:
+                self._scheduler.remove_job(config.job_id)
+            except Exception:
+                pass
+            raise
+
         logger.info(
             "Monitor added: id=%s, cron=%s, competitors=%s",
             config.job_id,
@@ -131,40 +158,191 @@ class SchedulerService:
         )
         return config.job_id
 
-    def remove_monitor(self, job_id: str) -> bool:
-        """移除监控任务。
+    async def remove_monitor(self, job_id: str) -> bool:
+        """移除监控任务（从调度器和数据库中同时删除）。
 
         Args:
             job_id: 任务 ID。
 
         Returns:
-            bool: 是否成功移除。
+            bool: 是否成功移除（调度器或数据库中存在任一即视为移除成功）。
         """
+        removed_from_scheduler = True
         try:
             self._scheduler.remove_job(job_id)
-            self._previous_snapshots.pop(job_id, None)
-            logger.info("Monitor removed: %s", job_id)
-            return True
-        except Exception as exc:
-            logger.error("Failed to remove monitor %s: %s", job_id, exc)
-            return False
+        except Exception:
+            removed_from_scheduler = False
 
-    def list_monitors(self) -> list[dict[str, Any]]:
-        """列出所有活跃的监控任务。
+        self._previous_snapshots.pop(job_id, None)
+
+        removed_from_db = await self._delete_job(job_id)
+
+        if removed_from_scheduler or removed_from_db:
+            logger.info("Monitor removed: %s (scheduler=%s, db=%s)",
+                        job_id, removed_from_scheduler, removed_from_db)
+            return True
+        logger.error("Failed to remove monitor %s: not found", job_id)
+        return False
+
+    async def load_persisted_monitors(self) -> int:
+        """应用启动时从数据库恢复所有监控任务。
+
+        重新注册到调度器，并恢复历史快照供变化检测使用。
+
+        Returns:
+            int: 成功恢复的任务数。
+        """
+        from app.database import async_session_factory
+        from app.models.monitor_job import MonitorJob
+        from sqlalchemy import select
+
+        try:
+            async with async_session_factory() as session:
+                result = await session.execute(select(MonitorJob))
+                rows = result.scalars().all()
+        except Exception as exc:
+            logger.error("Failed to load persisted monitors: %s", exc)
+            return 0
+
+        restored = 0
+        for row in rows:
+            config = MonitorConfig(
+                job_id=str(row.id),
+                competitors=row.competitors or [],
+                schedule_cron=row.schedule_cron,
+                notify_channels=row.notify_channels or [],
+                focus=row.focus or "变化监控",
+                model_name=row.model_name or "gpt-4o-mini",
+            )
+            try:
+                self._register_job(config)
+                restored += 1
+            except Exception as exc:
+                logger.error("Failed to restore monitor %s: %s", row.id, exc)
+                continue
+
+            if row.last_snapshot:
+                self._previous_snapshots[str(row.id)] = row.last_snapshot
+
+        logger.info("Restored %d/%d persisted monitors", restored, len(rows))
+        return restored
+
+    async def list_monitors(self) -> list[dict[str, Any]]:
+        """列出所有监控任务（以数据库为准，合并调度器的下次运行时间）。
 
         Returns:
             list[dict]: 任务列表。
         """
-        jobs = self._scheduler.get_jobs()
-        return [
-            {
-                "id": job.id,
-                "name": job.name,
-                "next_run": str(job.next_run_time),
-                "trigger": str(job.trigger),
-            }
-            for job in jobs
-        ]
+        from app.database import async_session_factory
+        from app.models.monitor_job import MonitorJob
+        from sqlalchemy import select
+
+        jobs = {job.id: job for job in self._scheduler.get_jobs()}
+
+        try:
+            async with async_session_factory() as session:
+                result = await session.execute(
+                    select(MonitorJob).order_by(MonitorJob.created_at.desc())
+                )
+                rows = result.scalars().all()
+        except Exception as exc:
+            logger.error("Failed to list monitors from db: %s", exc)
+            rows = []
+
+        monitors = []
+        for row in rows:
+            job = jobs.get(str(row.id))
+            monitors.append({
+                "id": str(row.id),
+                "name": f"monitor_{row.competitors[0]['name']}" if row.competitors else "monitor_unknown",
+                "competitors": [c.get("name", "") for c in row.competitors or []],
+                "schedule": row.schedule_cron,
+                "notify_channels": row.notify_channels or [],
+                "next_run": str(job.next_run_time) if job else None,
+                "trigger": str(job.trigger) if job else row.schedule_cron,
+                "last_run_at": row.last_run_at.isoformat() if row.last_run_at else None,
+            })
+        return monitors
+
+    # -----------------------------------------------------------------------
+    # 数据库持久化
+    # -----------------------------------------------------------------------
+
+    @staticmethod
+    async def _persist_job(config: MonitorConfig) -> None:
+        """将监控任务配置写入数据库。"""
+        from uuid import UUID
+
+        from app.database import async_session_factory
+        from app.models.monitor_job import MonitorJob
+
+        async with async_session_factory() as session:
+            job = MonitorJob(
+                id=UUID(config.job_id),
+                competitors=config.competitors,
+                schedule_cron=config.schedule_cron,
+                notify_channels=config.notify_channels,
+                focus=config.focus,
+                model_name=config.model_name,
+            )
+            session.add(job)
+            await session.commit()
+
+    @staticmethod
+    async def _delete_job(job_id: str) -> bool:
+        """从数据库删除监控任务。
+
+        Returns:
+            bool: 是否删除了数据库记录。
+        """
+        from uuid import UUID
+
+        from app.database import async_session_factory
+        from app.models.monitor_job import MonitorJob
+        from sqlalchemy import delete as sql_delete
+
+        try:
+            uid = UUID(job_id)
+        except ValueError:
+            return False
+
+        try:
+            async with async_session_factory() as session:
+                result = await session.execute(
+                    sql_delete(MonitorJob).where(MonitorJob.id == uid)
+                )
+                await session.commit()
+                return result.rowcount > 0
+        except Exception as exc:
+            logger.error("Failed to delete monitor job %s from db: %s", job_id, exc)
+            return False
+
+    @staticmethod
+    async def _update_snapshot(job_id: str, snapshot: dict[str, Any]) -> None:
+        """更新数据库中监控任务的历史快照和最近执行时间。"""
+        from uuid import UUID
+
+        from app.database import async_session_factory
+        from app.models.monitor_job import MonitorJob
+        from sqlalchemy import select
+
+        try:
+            uid = UUID(job_id)
+        except ValueError:
+            return
+
+        try:
+            async with async_session_factory() as session:
+                result = await session.execute(
+                    select(MonitorJob).where(MonitorJob.id == uid)
+                )
+                row = result.scalar_one_or_none()
+                if row:
+                    row.last_snapshot = snapshot
+                    row.last_run_at = datetime.now(timezone.utc)
+                    await session.commit()
+        except Exception as exc:
+            logger.error("Failed to update snapshot for job %s: %s", job_id, exc)
 
     # -----------------------------------------------------------------------
     # 监控执行逻辑
@@ -199,8 +377,9 @@ class SchedulerService:
 
             changes = self._detect_changes(current_data, previous_data)
 
-            # 3. 保存当前快照
+            # 3. 保存当前快照（内存 + 数据库，保证重启后仍有历史基线）
             self._previous_snapshots[config.job_id] = current_data
+            await self._update_snapshot(config.job_id, current_data)
 
             # 4. 有变化时：存数据库 + 推送通知
             if changes:

@@ -114,7 +114,11 @@ class CollectorAgent:
             if isinstance(result, Exception):
                 logger.error("Collection failed for %s: %s", name, result)
                 errors[name] = str(result)
-                collected[name] = {"error": str(result), "competitor": competitor}
+            elif isinstance(result, dict) and result.get("error"):
+                # _do_collect_one 捕获异常后返回带 error 键的 dict，同样视为失败，
+                # 不能让错误数据混入 collected_data 污染下游分析
+                logger.error("Collection failed for %s: %s", name, result["error"])
+                errors[name] = str(result["error"])
             else:
                 collected[name] = result
                 sources = result.get("data_sources", []) if isinstance(result, dict) else []
@@ -125,7 +129,7 @@ class CollectorAgent:
 
         logger.info(
             "Collection completed: %d success, %d failed",
-            len(collected) - len(errors),
+            len(collected),
             len(errors),
         )
         return {

@@ -60,10 +60,10 @@ async def create_monitor(body: MonitorRequest) -> dict:
 
     try:
         scheduler = get_scheduler()
-        job_id = scheduler.add_monitor(config)
+        job_id = await scheduler.add_monitor(config)
         return {
             "job_id": job_id,
-            "message": "监控任务已创建",
+            "message": "监控任务已创建（已持久化，重启后自动恢复）",
             "next_run": "由 Cron 表达式决定",
             "schedule": body.schedule_cron,
         }
@@ -80,7 +80,7 @@ async def list_monitors() -> dict:
         dict: {"monitors": [...], "count": N}
     """
     scheduler = get_scheduler()
-    monitors = scheduler.list_monitors()
+    monitors = await scheduler.list_monitors()
     return {"monitors": monitors, "count": len(monitors)}
 
 
@@ -139,7 +139,7 @@ async def delete_monitor(job_id: str) -> dict:
         HTTPException 404: 任务不存在。
     """
     scheduler = get_scheduler()
-    success = scheduler.remove_monitor(job_id)
+    success = await scheduler.remove_monitor(job_id)
     if not success:
         raise HTTPException(status_code=404, detail=f"监控任务不存在: {job_id}")
     return {"job_id": job_id, "deleted": True}

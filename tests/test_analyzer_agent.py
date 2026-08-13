@@ -30,7 +30,7 @@ class TestAnalysisExecution:
     @pytest.mark.asyncio
     async def test_analyze_with_valid_output(self, mock_llm, sample_collected_data):
         """使用有效 JSON 输出的 mock LLM 测试分析流程。"""
-        from conftest import SAMPLE_ANALYSIS_JSON
+        from tests.conftest import SAMPLE_ANALYSIS_JSON
 
         mock_llm.response_text = SAMPLE_ANALYSIS_JSON
 
@@ -161,7 +161,7 @@ class TestAnalysisResultSchema:
 
     def test_schema_from_json(self):
         """验证 AnalysisResult 可以从 conftest 的 SAMPLE_ANALYSIS_JSON 构造。"""
-        from conftest import SAMPLE_ANALYSIS_JSON
+        from tests.conftest import SAMPLE_ANALYSIS_JSON
 
         data = json.loads(SAMPLE_ANALYSIS_JSON)
         result = AnalysisResult(**data)

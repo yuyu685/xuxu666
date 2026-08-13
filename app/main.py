@@ -62,11 +62,12 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("Qdrant init failed (non-fatal): %s", exc)
 
-    # 启动定时调度器
+    # 启动定时调度器，并从数据库恢复已持久化的监控任务
     try:
         from app.api.v1.monitor import get_scheduler
-        get_scheduler()  # 自动启动
-        logger.info("Scheduler started")
+        scheduler = get_scheduler()  # 自动启动
+        restored = await scheduler.load_persisted_monitors()
+        logger.info("Scheduler started, %d persisted monitors restored", restored)
     except Exception as exc:
         logger.warning("Scheduler init failed (non-fatal): %s", exc)
 

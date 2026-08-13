@@ -3,9 +3,9 @@
 流程: START → collect → analyze → generate_report → END
 
 特性:
-- 每节点内置重试 (max_retries=3)
-- 采集失败时条件跳过，继续分析其余竞品
-- 状态持久化到 PostgreSQL (AsyncCheckpointSaver)
+- 每节点内置重试 (max_retries=3)，失败时通过条件路由回环节点自身
+- 部分竞品采集失败时继续分析其余竞品，全部失败才进入错误分支
+- 图内 checkpoint 使用 MemorySaver（进程内）；任务状态与结果由节点写入 PostgreSQL
 - 暴露 stream 接口，实时返回进度
 """
 
@@ -136,12 +136,13 @@ class CompetitorAnalysisOrchestrator:
         builder.add_node("generate_report", self._report_node)
         builder.add_node("handle_error", self._error_node)
 
-        # 边
+        # 边（每个节点支持回环重试：重试未耗尽时路由回自身）
         builder.add_edge(START, "collect")
         builder.add_conditional_edges(
             "collect",
             self._after_collect,
             {
+                "collect": "collect",
                 "analyze": "analyze",
                 "handle_error": "handle_error",
             },
@@ -150,6 +151,7 @@ class CompetitorAnalysisOrchestrator:
             "analyze",
             self._after_analyze,
             {
+                "analyze": "analyze",
                 "generate_report": "generate_report",
                 "handle_error": "handle_error",
             },
@@ -158,6 +160,7 @@ class CompetitorAnalysisOrchestrator:
             "generate_report",
             self._after_report,
             {
+                "generate_report": "generate_report",
                 "done": END,
                 "handle_error": "handle_error",
             },
@@ -195,18 +198,26 @@ class CompetitorAnalysisOrchestrator:
             collected = result.get("collected_data", {})
             errors = result.get("errors", {})
 
-            # 采集全部失败且重试次数未耗尽
-            if not collected and errors and retries < MAX_RETRIES:
-                logger.warning(
-                    "[collect] All collection failed, retry %d/%d",
-                    retries + 1,
-                    MAX_RETRIES,
-                )
+            # 采集全部失败：未耗尽重试则回环重试，否则标记失败
+            if not collected and errors:
+                if retries < MAX_RETRIES:
+                    logger.warning(
+                        "[collect] All collection failed, retry %d/%d",
+                        retries + 1,
+                        MAX_RETRIES,
+                    )
+                    await asyncio.sleep(2.0 * (retries + 1))  # 退避后由路由回环重试
+                    return {
+                        "_collect_retries": retries + 1,
+                        "collection_errors": errors,
+                        "status": "running",
+                        "progress": STAGE_PROGRESS_MAP["collect"],
+                        "current_stage": "collect",
+                    }
                 return {
-                    "_collect_retries": retries + 1,
-                    "status": "running",
-                    "progress": STAGE_PROGRESS_MAP["collect"],
-                    "current_stage": "collect",
+                    "collection_errors": errors,
+                    "error_message": f"采集全部失败（重试 {MAX_RETRIES} 次后）: {errors}",
+                    "status": "failed",
                 }
 
             await self._report_progress(
@@ -377,44 +388,40 @@ class CompetitorAnalysisOrchestrator:
     @staticmethod
     def _after_collect(
         state: OrchestratorState,
-    ) -> Literal["analyze", "handle_error"]:
+    ) -> Literal["collect", "analyze", "handle_error"]:
         """采集后的路由决策。
 
         有任意竞品采集成功 → 继续分析；
-        全部失败且无重试机会 → 错误退出。
+        节点标记失败（重试耗尽）→ 错误退出；
+        其余情况（重试中）→ 回环重新采集。
         """
-        errors = state.get("collection_errors", {})
-        collected = state.get("collected_data", {})
-        retries = state.get("_collect_retries", 0)
-
-        if collected:
+        if state.get("collected_data"):
             return "analyze"
-        if errors and retries >= MAX_RETRIES:
+        if state.get("status") == "failed":
             return "handle_error"
-        # 重试中（由 _collect_node 内部处理）
-        return "analyze"
+        return "collect"
 
     @staticmethod
     def _after_analyze(
         state: OrchestratorState,
-    ) -> Literal["generate_report", "handle_error"]:
+    ) -> Literal["analyze", "generate_report", "handle_error"]:
         """分析后的路由决策。"""
         if state.get("analysis_result"):
             return "generate_report"
         if state.get("status") == "failed":
             return "handle_error"
-        return "generate_report"
+        return "analyze"
 
     @staticmethod
     def _after_report(
         state: OrchestratorState,
-    ) -> Literal["done", "handle_error"]:
+    ) -> Literal["generate_report", "done", "handle_error"]:
         """报告生成后的路由决策。"""
         if state.get("status") == "completed":
             return "done"
         if state.get("status") == "failed":
             return "handle_error"
-        return "done"
+        return "generate_report"
 
     # -----------------------------------------------------------------------
     # 持久化

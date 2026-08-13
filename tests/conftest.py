@@ -81,11 +81,9 @@ def mock_llm() -> MockChatModel:
 @pytest.fixture
 def app():
     """创建 FastAPI app 实例（不连接外部服务）。"""
-    # 用 mock 包裹 config，避免连接真实数据库
-    with patch("app.config.settings.app_debug", True):
-        from app.main import app as fastapi_app
+    from app.main import app as fastapi_app
 
-        return fastapi_app
+    return fastapi_app
 
 
 @pytest.fixture
@@ -94,6 +92,28 @@ async def async_client(app) -> AsyncGenerator[AsyncClient, None]:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
+
+
+@pytest.fixture
+def db_override(app):
+    """用 mock 会话覆盖 get_db 依赖，测试完全不接触真实数据库。
+
+    Yields:
+        MagicMock: 模拟的数据库会话（commit/rollback/close/refresh 已是 AsyncMock）。
+    """
+    from app.database import get_db
+
+    session = MagicMock()
+    session.add = MagicMock()
+    session.commit = AsyncMock()
+    session.rollback = AsyncMock()
+    session.close = AsyncMock()
+    session.refresh = AsyncMock()
+    session.execute = AsyncMock()
+
+    app.dependency_overrides[get_db] = lambda: session
+    yield session
+    app.dependency_overrides.pop(get_db, None)
 
 
 # =============================================================================

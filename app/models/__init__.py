@@ -4,6 +4,7 @@ from app.models.competitor import Competitor
 from app.models.analysis_task import AnalysisTask, TaskStatus
 from app.models.report import Report
 from app.models.monitor_alert import MonitorAlert
+from app.models.monitor_job import MonitorJob
 
 __all__ = [
     "Competitor",
@@ -11,4 +12,5 @@ __all__ = [
     "TaskStatus",
     "Report",
     "MonitorAlert",
+    "MonitorJob",
 ]
