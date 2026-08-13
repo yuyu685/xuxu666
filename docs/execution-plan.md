@@ -83,15 +83,17 @@
 ### P3 — 体验与扩展（进行中）
 
 1. ✅ **Web UI 改进**：监控管理界面（创建/列表/删除，commit `b0ac275`）、XSS 修复（P2 完成）；剩余表单交互优化见 `docs/ui-review.md`
-2. ✅ **Dify 对话流实测与调优**（commit 待定）：
-   - 实测结论：Dify 容器 → competitor-radar-api 连通性 OK（HTTP 200）；工作流逻辑合理（意图识别→参数提取→HTTP 调 analyze→进度/报告查询）
-   - **已修**：① 三个 HTTP 节点加 `X-API-Key: {{#env.API_KEY#}}` 头 + 新增 API_KEY 环境变量（此前 no-auth，启用 API_AUTH_KEY 后必然 401）；② 默认 base URL 从 `host.docker.internal:8000` 改 `competitor-radar-api:8000`；③ 参数提取默认模型 `gpt-4o` → `deepseek-v4-flash`（避免 OpenAI 占位 key）；④ 清理简单版 DSL 的两处乱码（`全?位分析`）
-   - **遗留**：a) workflow_export.yml 的 edges 不完整（check_status/get_report/list_reports 节点已定义未接线，注释写"只处理 analyze"但 check_status 也没接）；b) 两个 DSL 文件重复（同一 app 两个版本，建议保留一个）；c) Dify 侧 LLM 节点用 openai/gpt-4o-mini，需在 Dify 控制台配置可用模型；d) 是否已导入 Dify 未知（控制台需登录态）
-   - **需用户在 Dify UI 完成**：导入 DSL → 环境变量填 API_KEY → 配置模型 → 跑一次对话验证
+2. ✅ **Dify 对话流实测与调优**（2026-08-13 完成）：
+   - **结论**：Dify 对话 → CompetitorRadar 分析链路**已打通**。通过 Dify API 在空白 chatflow 里构建工作流（参数提取→代码节点解析→HTTP 调 analyze→解析 task_id），发布后 **WebApp 聊天接口可用**（`POST /v1/chat-messages`，验证：`分析 Figma 和 Canva` → 返回任务 ID → 真实任务 running）
+   - **基础设施修复**：websocket 服务 Redis 超时 bug（`REDIS_SOCKET_TIMEOUT=5` 导致 pubsub 每 5 秒超时重连，前端实时同步全挂）→ 改为 `86400`，Dify 的导入/同步不再卡在服务端
+   - **DSL 对接教训**：手写 DSL 与 Dify 1.16 graphon 运行时 schema 差异巨大（value_type、data.type、context、variable_selector、params、value_selector、structured_output 等 7 类不兼容），且 `deepseek-v4-flash` chat 模式不支持结构化输出 → 弃用 DSL 导入，改用"LLM 输出文本 + 代码节点解析"模式（模型无关，已验证）
+   - **已知 Dify bug**：工作流编辑器画布会卡死在全屏"同步数据中"遮罩（z-50 + cursor-wait），这是 Dify 1.16 前端 bug（其他 app 正常，新构建的复杂图触发），挡编辑器但不挡已发布的 WebApp 对话
+   - **当前可用入口**：WebApp API（token 见 .env/记录）；Dify 里唯一保留的 CompetitorRadar app = `da8026dd`
+   - 进阶功能（查询进度/查看报告/意图路由）：核心 analyze 已通，进度/报告查询可在现有基础上追加
 3. ✅ **知识库利用率评估**（2026-08-13 抽查）：
    - RAG 链路通（analyzer 检索 + 注入 prompt），但**实际价值有限**：仅 3 条种子行业报告（2024 SaaS/AI 泛数据）；抽查格力空调报告 0 处行业背景引用——LLM 对无关背景会忽略，"注入"接近仪式
    - **检索缺陷**：① 3 个查询无去重，返回同一 3 篇报告（声称"9 snippets"实为 3 篇×3 遍，浪费 token）；② `score_threshold=0.0` 无相关性门槛；③ `competitor_profile`（占库 84%，32 条）只在 industry_report 为空时才检索，而种子报告总会命中 → 竞品档案只写不读
-   - **改进已实施**（commit 待定）：① 检索去重（3 篇×3 遍 → 唯一片段）+ 本地/后端双重阈值 0.5 + 结果上限 6 条；② 竞品历史档案反哺（再次分析的竞品注入上次档案，真实验证 4 条唯一片段含 Mermaid 历史档案）；③ 报告模板指令泄漏清理（prompt 警告 + 后处理剥离占位符）
+   - **改进已实施**（commit `03b46d6`）：① 检索去重（3 篇×3 遍 → 唯一片段）+ 本地/后端双重阈值 0.5 + 结果上限 6 条；② 竞品历史档案反哺（再次分析的竞品注入上次档案，真实验证 4 条唯一片段含 Mermaid 历史档案）；③ 报告模板指令泄漏清理（prompt 警告 + 后处理剥离占位符）
    - 种子数据时效更新：待办
 4. ⏳ **多 worker 扩展前提**：调度器与后台任务的单实例约束需先解决（调度器迁出 API 进程或换分布式锁）
 
