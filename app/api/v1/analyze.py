@@ -50,7 +50,7 @@ async def trigger_analysis(
     if cached:
         logger.info(
             "Analysis cache hit for competitors=%s, reusing report=%s",
-            [c["name"] for c in body.competitors],
+            [c.name for c in body.competitors],
             cached["report_id"],
         )
         return AnalyzeResponse(
