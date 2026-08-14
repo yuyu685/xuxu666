@@ -191,6 +191,9 @@ ANALYSIS_CACHE_HOURS=24  # 结果缓存时长（小时），相同竞品集合�
 | `make test` / `make lint` | 测试（99 用例）/ 代码检查 |
 | `make format` / `make clean` | 格式化 / 清理 |
 
+> 注：`make test` 在本地需有 Python 环境与依赖；实际开发中通常在容器内运行：
+> `docker compose exec fastapi-app pytest tests`
+
 ---
 
 ## 📂 项目结构
@@ -220,7 +223,7 @@ competitor-radar/
 │   │   └── celery_app.py / celery_tasks.py
 │   └── prompts/             # Agent 提示词模板
 ├── dify/                    # Dify 集成（DSL + 配置文档）
-├── docs/                    # 项目文档（执行方案/UI审查/Dify指南）
+├── docs/                    # 项目文档（执行方案 + UI 审查）
 ├── scripts/                 # 工具脚本
 ├── tests/                   # 单元测试（99 用例）
 ├── docker-compose.yml / Dockerfile
