@@ -1054,6 +1054,13 @@ UI_HTML = r"""<!DOCTYPE html>
     if (cron === 'custom') {
       cron = ($('mon-cron-custom').value || '').trim();
       if (!cron) { err.textContent = '请填写自定义 Cron 表达式'; err.style.display = 'block'; return; }
+      // 校验 Cron 格式：必须是 5 个空格分隔的字段（分 时 日 月 周）
+      var parts = cron.split(/\s+/).filter(function(s) { return s.length > 0; });
+      if (parts.length !== 5) {
+        err.textContent = 'Cron 表达式格式错误：应为 5 个字段（分 时 日 月 周），如 "0 9 * * 1"';
+        err.style.display = 'block';
+        return;
+      }
     }
 
     var channels = [];

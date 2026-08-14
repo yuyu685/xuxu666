@@ -52,6 +52,25 @@ async def lifespan(app: FastAPI):
     if not db_ok:
         logger.warning("Database connection failed — check PostgreSQL settings")
 
+    # 清理僵尸任务：进程重启后，running/pending 的任务后台线程已死，不可能再完成
+    try:
+        from sqlalchemy import update
+
+        from app.database import async_session_factory
+        from app.models.analysis_task import AnalysisTask, TaskStatus
+
+        async with async_session_factory() as session:
+            result = await session.execute(
+                update(AnalysisTask)
+                .where(AnalysisTask.status.in_([TaskStatus.RUNNING, TaskStatus.PENDING]))
+                .values(status=TaskStatus.FAILED, error_message="服务重启，分析任务中断")
+            )
+            await session.commit()
+            if result.rowcount:
+                logger.info("Marked %d stale tasks as failed", result.rowcount)
+    except Exception as exc:
+        logger.warning("Failed to clean stale tasks (non-fatal): %s", exc)
+
     # 初始化 Qdrant collection
     try:
         from app.services.vector_store_service import VectorStoreService

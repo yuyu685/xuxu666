@@ -70,7 +70,12 @@ async def create_monitor(body: MonitorRequest) -> dict:
         }
     except Exception as exc:
         logger.error("Failed to create monitor: %s", exc)
-        raise HTTPException(status_code=400, detail=f"创建监控任务失败: {exc}")
+        # 把 APScheduler 的技术错误转成友好提示
+        if "Wrong number of fields" in str(exc):
+            detail = "Cron 表达式格式错误：应为 5 个空格分隔的字段（分 时 日 月 周），如 '0 9 * * 1'"
+        else:
+            detail = f"创建监控任务失败: {exc}"
+        raise HTTPException(status_code=400, detail=detail)
 
 
 @router.get("/monitor")
