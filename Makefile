@@ -1,7 +1,7 @@
 # =============================================================================
 # CompetitorRadar — 常用命令
 # =============================================================================
-.PHONY: help up down logs restart status clean migrate seed demo test lint format
+.PHONY: help up down logs restart status clean migrate seed test lint format
 
 # 默认目标：显示帮助
 help:
@@ -32,7 +32,6 @@ help:
 	@echo "  make format          代码格式化 (ruff format)"
 	@echo ""
 	@echo "  演示"
-	@echo "  make demo            运行分析演示脚本"
 	@echo ""
 	@echo "  清理"
 	@echo "  make clean           删除临时文件"
@@ -95,12 +94,6 @@ migration:
 seed:
 	python scripts/seed_knowledge.py
 	@echo "✅ 知识库种子数据导入完成"
-
-# ---------------------------------------------------------------------------
-# 演示
-# ---------------------------------------------------------------------------
-demo:
-	python scripts/run_analysis_demo.py
 
 # ---------------------------------------------------------------------------
 # 测试 & 代码质量
