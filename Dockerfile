@@ -30,7 +30,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY pyproject.toml .
 RUN pip install --upgrade pip setuptools wheel \
     && pip install -e ".[dev]" \
-    && pip install celery[redis]
+    && pip install celery[redis] \
+    && playwright install --with-deps chromium
 
 # 复制应用代码
 COPY app/ ./app/

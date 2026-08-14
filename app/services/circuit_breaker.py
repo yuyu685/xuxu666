@@ -73,3 +73,4 @@ class CircuitBreaker:
 # 各外部数据源的熔断器实例
 firecrawl_breaker = CircuitBreaker("firecrawl", failure_threshold=3, cooldown_seconds=120)
 tavily_breaker = CircuitBreaker("tavily", failure_threshold=3, cooldown_seconds=120)
+playwright_breaker = CircuitBreaker("playwright", failure_threshold=3, cooldown_seconds=120)

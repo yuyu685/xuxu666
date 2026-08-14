@@ -292,7 +292,7 @@ def create_web_fetch_tool() -> Any:
             str: 页面正文（markdown），失败时返回错误说明。
         """
         # ---- 1. 主源：Firecrawl ----
-        from app.services.circuit_breaker import firecrawl_breaker, tavily_breaker
+        from app.services.circuit_breaker import firecrawl_breaker, playwright_breaker, tavily_breaker
 
         if _firecrawl_available():
             try:
@@ -355,7 +355,29 @@ def create_web_fetch_tool() -> Any:
         except Exception as exc:
             logger.warning("Local httpx fetch failed for %s: %s", url, exc)
 
-        return f"未能提取 {url} 的内容（Firecrawl/Tavily/本地直抓均不可用）。"
+        # ---- 4. 兜底：playwright 渲染（JS 渲染 SPA，httpx 拿不到正文时） ----
+        if playwright_breaker.allow():
+            try:
+                from playwright.async_api import async_playwright
+
+                async with async_playwright() as p:
+                    browser = await p.chromium.launch()
+                    try:
+                        page = await browser.new_page()
+                        await page.goto(url, timeout=20000, wait_until="domcontentloaded")
+                        await page.wait_for_timeout(1500)  # 等待 JS 渲染
+                        text = await page.inner_text("body")
+                    finally:
+                        await browser.close()
+                if text and text.strip():
+                    playwright_breaker.record_success()
+                    logger.info("Web fetch via playwright render: %s", url)
+                    return str({"url": url, "content": text.strip()[:12000], "source": "playwright_render"})
+            except Exception as exc:
+                playwright_breaker.record_failure()
+                logger.warning("Playwright render failed for %s: %s", url, exc)
+
+        return f"未能提取 {url} 的内容（Firecrawl/Tavily/本地直抓/浏览器渲染均不可用）。"
 
     return web_fetch
 

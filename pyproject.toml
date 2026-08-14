@@ -56,6 +56,9 @@ dependencies = [
     # HTTP Client
     "httpx>=0.28.0",
 
+    # 浏览器渲染兜底（JS 渲染 SPA 抓取）
+    "playwright>=1.48.0",
+
     # Utilities
     "python-dateutil>=2.9.0",
     "python-slugify>=8.0.4",
