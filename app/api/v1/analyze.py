@@ -165,6 +165,25 @@ async def list_analysis_tasks(
     return {"items": items, "count": len(items)}
 
 
+@router.delete("/analyze/tasks/failed")
+async def clear_failed_tasks(
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """清空所有失败任务记录（UI「最近失败的任务」清空按钮）。
+
+    Returns:
+        dict: {"deleted": N}
+    """
+    from sqlalchemy import delete as sql_delete
+
+    result = await db.execute(
+        sql_delete(AnalysisTask).where(AnalysisTask.status == TaskStatus.FAILED)
+    )
+    await db.commit()
+    logger.info("Cleared %d failed tasks", result.rowcount)
+    return {"deleted": result.rowcount}
+
+
 @router.get("/analyze/{task_id}", response_model=TaskStatusResponse)
 async def get_analysis_status(
     task_id: str,

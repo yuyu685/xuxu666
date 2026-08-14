@@ -129,7 +129,9 @@ UI_HTML = r"""<!DOCTYPE html>
   </div>
 
   <div class="card" id="failed-card" style="display:none">
-    <h2>&#9888; 最近失败的任务</h2>
+    <h2 style="display:flex;align-items:center;justify-content:space-between">&#9888; 最近失败的任务
+      <button type="button" class="btn btn-sm" id="btn-clear-failed" style="background:#fef2f2;color:var(--red)">清空记录</button>
+    </h2>
     <ul class="report-list" id="failed-list"></ul>
   </div>
 
@@ -893,6 +895,7 @@ UI_HTML = r"""<!DOCTYPE html>
     loadReports();
     toast('报告列表已刷新', 'success');
   });
+  $('btn-clear-failed').addEventListener('click', clearFailedTasks);
 
   // 目录折叠：点击标题切换展开/收起（事件委托）
   reportContent.addEventListener('click', function(e) {
@@ -984,6 +987,21 @@ UI_HTML = r"""<!DOCTYPE html>
         $('failed-list').innerHTML = html;
       })
       .catch(function() {});
+  }
+
+  // ====== 清空失败任务 ======
+  function clearFailedTasks() {
+    if (!confirm('确定清空所有失败任务记录吗？此操作不可恢复。')) { return; }
+    apiFetch(API + '/api/v1/analyze/tasks/failed', { method: 'DELETE' })
+      .then(function(r) {
+        if (!r.ok) { throw new Error('清空失败 HTTP ' + r.status); }
+        return r.json();
+      })
+      .then(function(d) {
+        toast('已清空 ' + (d.deleted || 0) + ' 条失败记录', 'success');
+        loadFailedTasks();
+      })
+      .catch(function(e) { toast('清空失败: ' + e.message, 'error'); });
   }
 
   // ====== 监控管理 ======
