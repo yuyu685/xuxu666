@@ -134,38 +134,30 @@ class AnalyzerAgent:
         agent = self._build_agent()
         config = {"configurable": {"thread_id": thread_id or "default"}}
 
-        # 瞬时错误（模型连接/输出解析）自动重试，重试耗尽后抛 AnalysisError，
-        # 由编排器把任务标记为失败（避免生成 feature_comparison 为空的空壳报告）
-        max_attempts = 3
-        last_error: Exception | None = None
-        for attempt in range(1, max_attempts + 1):
-            try:
-                result = await agent.ainvoke(
-                    {"messages": [("user", task_message)]},
-                    config=config,
-                    recursion_limit=30,
-                )
+        # 失败直接抛 AnalysisError，由编排器层负责重试。
+        # 不在此层重试——否则与编排器回环、LLM 客户端重试叠加，最坏放大数十倍调用成本。
+        try:
+            result = await agent.ainvoke(
+                {"messages": [("user", task_message)]},
+                config=config,
+                recursion_limit=30,
+            )
 
-                # 提取最终输出
-                messages = result.get("messages", [])
-                raw_output = ""
-                for msg in reversed(messages):
-                    if hasattr(msg, "content") and msg.type == "ai":
-                        raw_output = msg.content
-                        break
+            # 提取最终输出
+            messages = result.get("messages", [])
+            raw_output = ""
+            for msg in reversed(messages):
+                if hasattr(msg, "content") and msg.type == "ai":
+                    raw_output = msg.content
+                    break
 
-                # 通过 PydanticOutputParser 解析
-                parsed = await self.output_parser.ainvoke(raw_output)
-                logger.info("Analysis completed successfully")
-                return parsed
+            # 通过 PydanticOutputParser 解析
+            parsed = await self.output_parser.ainvoke(raw_output)
+            logger.info("Analysis completed successfully")
+            return parsed
 
-            except Exception as exc:
-                last_error = exc
-                logger.warning("Analysis attempt %d/%d failed: %s", attempt, max_attempts, exc)
-                if attempt < max_attempts:
-                    await asyncio.sleep(1.5 * attempt)  # 指数退避
-
-        raise AnalysisError(str(last_error)) from last_error
+        except Exception as exc:
+            raise AnalysisError(str(exc)) from exc
 
     async def follow_up(
         self,

@@ -291,7 +291,14 @@ class ReportAgent:
         </html>
         """
 
-        HTML(string=styled_html, base_url=str(REPORTS_DIR)).write_pdf(str(pdf_path))
+        # WeasyPrint 渲染是 CPU 密集的同步操作，放到线程池执行，
+        # 避免在 async 端点内阻塞整个事件循环（期间所有请求无响应）
+        import asyncio
+
+        def _write_pdf(html: str, path: str) -> None:
+            HTML(string=html, base_url=str(REPORTS_DIR)).write_pdf(path)
+
+        await asyncio.to_thread(_write_pdf, styled_html, str(pdf_path))
         logger.info("PDF exported: %s", pdf_path)
         return str(pdf_path)
 

@@ -58,8 +58,8 @@ class TestAnalysisExecution:
         assert priorities == sorted(priorities)
 
     @pytest.mark.asyncio
-    async def test_analyze_raises_after_retries_on_parsing_error(self, mock_llm):
-        """LLM 多次返回无法解析的内容时，重试耗尽后抛 AnalysisError（避免空壳报告）。"""
+    async def test_analyze_raises_on_parsing_error(self, mock_llm):
+        """LLM 返回无法解析的内容时，直接抛 AnalysisError（重试由编排器层负责）。"""
         from app.agents.analyzer_agent import AnalysisError
 
         mock_llm.response_text = "This is not valid JSON at all."
@@ -79,36 +79,28 @@ class TestAnalysisExecution:
                             focus="测试",
                         )
 
-        # 3 次重试全部失败
-        assert mock_agent.ainvoke.await_count == 3
+        # 分析器不重试，只调用一次（重试在编排器层）
+        assert mock_agent.ainvoke.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_analyze_retries_then_succeeds(self, mock_llm):
-        """瞬时错误重试后成功返回正常结果。"""
-        from tests.conftest import SAMPLE_ANALYSIS_JSON
+    async def test_analyze_raises_on_connection_error(self, mock_llm):
+        """LLM 连接错误同样直接抛 AnalysisError，不在分析器层重试。"""
+        from app.agents.analyzer_agent import AnalysisError
 
-        mock_llm.response_text = SAMPLE_ANALYSIS_JSON
-
-        # 第一次抛连接错误，之后返回有效结果
         mock_agent = MagicMock()
-        mock_agent.ainvoke = AsyncMock(
-            side_effect=[
-                RuntimeError("Connection error"),
-                {"messages": [MagicMock(content=SAMPLE_ANALYSIS_JSON, type="ai")]},
-            ]
-        )
+        mock_agent.ainvoke = AsyncMock(side_effect=RuntimeError("Connection error"))
 
         with patch("app.agents.analyzer_agent.create_react_agent", return_value=mock_agent):
             with patch.object(AnalyzerAgent, "_retrieve_industry_context", new_callable=AsyncMock, return_value=""):
                 with patch.object(AnalyzerAgent, "_retrieve_previous_analysis", new_callable=AsyncMock, return_value=""):
                     agent = AnalyzerAgent(llm=mock_llm)
-                    result = await agent.analyze(
-                        collected_data={"Test": {}},
-                        focus="测试",
-                    )
+                    with pytest.raises(AnalysisError):
+                        await agent.analyze(
+                            collected_data={"Test": {}},
+                            focus="测试",
+                        )
 
-        assert isinstance(result, AnalysisResult)
-        assert result.overview != ""
+        assert mock_agent.ainvoke.await_count == 1
 
 
 class TestIndustryContextRetrieval:

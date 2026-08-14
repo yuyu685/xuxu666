@@ -129,7 +129,7 @@ def _create_llm(
             streaming=streaming,
             api_key=settings.openai_api_key,
             base_url=settings.openai_base_url,
-            max_retries=3,
+            max_retries=1,
             timeout=300,
             request_timeout=300,
         )
@@ -141,7 +141,7 @@ def _create_llm(
             streaming=streaming,
             api_key=settings.deepseek_api_key,
             base_url=settings.deepseek_base_url,
-            max_retries=3,
+            max_retries=1,
             timeout=300,
             request_timeout=300,
         )
@@ -153,7 +153,7 @@ def _create_llm(
             streaming=streaming,
             api_key=settings.qwen_api_key,
             base_url=settings.qwen_base_url,
-            max_retries=3,
+            max_retries=1,
             timeout=300,
             request_timeout=300,
         )
