@@ -37,6 +37,18 @@ _MAX_CONCURRENT = 5  # 最多同时采集 5 个竞品
 _semaphore = asyncio.Semaphore(_MAX_CONCURRENT)
 
 
+def sanitize_focus(focus: str) -> str:
+    """清洗用户输入的分析重点，降低 prompt 注入风险。
+
+    单行化 + 长度截断，移除换行与多余空白，避免恶意多行内容注入提示词指令。
+    """
+    if not focus or not focus.strip():
+        return "全方位分析"
+    # 单行化：换行/制表符 → 空格
+    focus = " ".join(focus.split())
+    return focus[:200]
+
+
 # ---------------------------------------------------------------------------
 # CollectorAgent
 # ---------------------------------------------------------------------------
@@ -98,6 +110,8 @@ class CollectorAgent:
                 "data_sources": [所有来源 URL],
             }
         """
+        # 清洗用户输入，防 prompt 注入
+        focus = sanitize_focus(focus)
         logger.info(
             "Starting collection for %d competitor(s), focus=%s",
             len(competitors),

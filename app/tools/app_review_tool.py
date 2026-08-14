@@ -111,9 +111,16 @@ def create_app_review_tool() -> Any:
         if url is None:
             return f"不支持的平台: {platform}"
 
+        # 接入熔断器：Firecrawl 额度耗尽时快速降级，避免反复调用
+        from app.services.circuit_breaker import firecrawl_breaker
+
+        if not firecrawl_breaker.allow():
+            return "评论抓取服务不可用（Firecrawl 额度用尽或熔断），请改用其他数据源。"
+
         client = _get_firecrawl_client()
         try:
             result = client.scrape_url(url, formats=["markdown"])
+            firecrawl_breaker.record_success()
             # V1FirecrawlApp returns objects with attributes, not dicts
             markdown_content = getattr(result, "markdown", "") or str(result)
             if hasattr(result, "model_dump"):
@@ -139,6 +146,7 @@ def create_app_review_tool() -> Any:
             logger.info("App review scraped: %s (%s) — rating=%s", app_name, platform, rating)
             return str(extracted)
         except Exception as exc:
+            firecrawl_breaker.record_failure()
             logger.error("App review scrape failed for %s (%s): %s", app_name, platform, exc)
             return f"评论抓取失败: {exc}"
 

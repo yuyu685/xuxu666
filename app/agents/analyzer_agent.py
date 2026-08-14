@@ -103,6 +103,10 @@ class AnalyzerAgent:
         Raises:
             ValueError: LLM 输出无法解析为 AnalysisResult。
         """
+        # 清洗用户输入，防 prompt 注入（与 collector 同一清洗逻辑）
+        from app.agents.collector_agent import sanitize_focus
+
+        focus = sanitize_focus(focus)
         logger.info("Starting analysis, focus=%s, competitors=%d", focus, len(collected_data))
 
         # 第 0 步：检索行业背景知识 + 历史分析（供增量对比）

@@ -30,8 +30,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY pyproject.toml .
 RUN pip install --upgrade pip setuptools wheel \
     && pip install -e ".[dev]" \
-    && pip install celery[redis] \
-    && playwright install --with-deps chromium
+    && pip install celery[redis]
+
+# Playwright 浏览器独立层（与 pip 层分离，应用代码变化不会触发浏览器重装）
+RUN playwright install --with-deps chromium
 
 # 复制应用代码
 COPY app/ ./app/
@@ -45,4 +47,6 @@ RUN mkdir -p /app/reports
 EXPOSE 8000
 
 # 默认启动命令（可被 docker-compose 覆盖）
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+# 注：单 worker —— 调度器与图 checkpoint（MemorySaver）均为进程内单实例，
+# 多 worker 会导致状态串扰；生产如需多副本，请改为 PostgreSQL Checkpoint。
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

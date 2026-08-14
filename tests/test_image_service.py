@@ -11,17 +11,28 @@ from unittest.mock import patch
 import pytest
 
 
-class _FakeResponse:
-    """模拟 httpx 响应：按 URL 区分成功/失败。"""
+class _FakeStreamResponse:
+    """模拟 httpx 流式响应（async context manager + aiter_bytes）。"""
 
     def __init__(self, url: str) -> None:
         self.ok = "bad" not in url
         self.status_code = 200 if self.ok else 404
-        self.content = b"\x89PNG\r\n\x1a\n"  # 最小 PNG 文件头
+        self.headers: dict = {}
+        self._chunks = [b"\x89PNG\r\n\x1a\n"]  # 最小 PNG 文件头
+
+    async def __aenter__(self) -> "_FakeStreamResponse":
+        return self
+
+    async def __aexit__(self, *args) -> bool:
+        return False
+
+    async def aiter_bytes(self):
+        for chunk in self._chunks:
+            yield chunk
 
 
 class _FakeClient:
-    """模拟 httpx.AsyncClient（async context manager）。"""
+    """模拟 httpx.AsyncClient（async context manager + stream）。"""
 
     async def __aenter__(self) -> "_FakeClient":
         return self
@@ -29,8 +40,8 @@ class _FakeClient:
     async def __aexit__(self, *args) -> bool:
         return False
 
-    async def get(self, url: str) -> _FakeResponse:
-        return _FakeResponse(url)
+    def stream(self, method: str, url: str) -> _FakeStreamResponse:
+        return _FakeStreamResponse(url)
 
 
 class TestLocalizeReportImages:
