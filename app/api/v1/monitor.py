@@ -133,6 +133,27 @@ async def list_monitor_alerts(
         return {"alerts": items, "count": len(items)}
 
 
+@router.post("/monitor/weekly-report")
+async def trigger_weekly_report(
+    days: int = Query(default=7, ge=1, le=30, description="统计最近 N 天"),
+) -> dict:
+    """手动触发竞品周报生成与推送（R5.1）。
+
+    Args:
+        days: 统计最近 N 天的竞品活动。
+
+    Returns:
+        dict: {"sent": bool, "message": str}
+    """
+    from app.services.weekly_report import send_weekly_report
+
+    sent = await send_weekly_report(days=days)
+    return {
+        "sent": sent,
+        "message": "周报已推送" if sent else "无活动或推送失败（详见日志）",
+    }
+
+
 @router.delete("/monitor/{job_id}")
 async def delete_monitor(job_id: str) -> dict:
     """删除指定的监控任务。

@@ -828,61 +828,85 @@ class SchedulerService:
         logger.info("Notifications sent for %s: %d changes", job_id, len(changes))
 
     @staticmethod
+    async def _post_with_retry(url: str, payload: dict, *, name: str, retries: int = 3) -> bool:
+        """带重试的 Webhook POST（R5.3 通知失败重试）。
+
+        Args:
+            url: Webhook URL。
+            payload: 请求体。
+            name: 通知渠道名（日志用）。
+            retries: 最大重试次数。
+
+        Returns:
+            bool: 是否成功。
+        """
+        import asyncio
+
+        import httpx
+
+        for attempt in range(1, retries + 1):
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.post(url, json=payload)
+                if resp.status_code < 400:
+                    logger.info("%s notification sent: HTTP %s", name, resp.status_code)
+                    return True
+                logger.warning(
+                    "%s notification HTTP %s (attempt %d/%d)", name, resp.status_code, attempt, retries
+                )
+            except Exception as exc:
+                logger.warning(
+                    "%s notification failed (attempt %d/%d): %s", name, attempt, retries, exc
+                )
+            if attempt < retries:
+                await asyncio.sleep(1.5 * attempt)  # 指数退避
+        logger.error("%s notification failed after %d attempts", name, retries)
+        return False
+
+    @staticmethod
     async def _send_feishu(webhook_url: str, content: str) -> None:
-        """发送飞书机器人消息。
+        """发送飞书机器人消息（带重试）。
 
         Args:
             webhook_url: 飞书 Webhook URL。
             content: Markdown 格式的消息内容。
         """
-        try:
-            import httpx
-
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
-                    webhook_url,
-                    json={
-                        "msg_type": "interactive",
-                        "card": {
-                            "header": {
-                                "title": {"tag": "plain_text", "content": "竞品监控警报"},
-                                "template": "red",
-                            },
-                            "elements": [
-                                {
-                                    "tag": "markdown",
-                                    "content": content[:4000],  # 飞书消息长度限制
-                                }
-                            ],
-                        },
+        await SchedulerService._post_with_retry(
+            webhook_url,
+            {
+                "msg_type": "interactive",
+                "card": {
+                    "header": {
+                        "title": {"tag": "plain_text", "content": "竞品监控警报"},
+                        "template": "red",
                     },
-                )
-                logger.info("Feishu notification sent: HTTP %s", resp.status_code)
-        except Exception as exc:
-            logger.error("Failed to send Feishu notification: %s", exc)
+                    "elements": [
+                        {
+                            "tag": "markdown",
+                            "content": content[:4000],  # 飞书消息长度限制
+                        }
+                    ],
+                },
+            },
+            name="Feishu",
+        )
 
     @staticmethod
     async def _send_dingtalk(webhook_url: str, content: str) -> None:
-        """发送钉钉机器人消息。
+        """发送钉钉机器人消息（带重试）。
 
         Args:
             webhook_url: 钉钉 Webhook URL。
             content: Markdown 格式的消息内容。
         """
-        try:
-            import httpx
-
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
-                    webhook_url,
-                    json={
-                        "msgtype": "markdown",
-                        "markdown": {
-                            "title": "竞品监控警报",
-                            "text": content[:4000],
-                        },
-                    },
-                )
-                logger.info("DingTalk notification sent: HTTP %s", resp.status_code)
-        except Exception as exc:
-            logger.error("Failed to send DingTalk notification: %s", exc)
+        await SchedulerService._post_with_retry(
+            webhook_url,
+            {
+                "msgtype": "markdown",
+                "markdown": {
+                    "title": "竞品监控警报",
+                    "text": content[:4000],
+                },
+            },
+            name="DingTalk",
+        )
