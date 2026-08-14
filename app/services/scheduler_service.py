@@ -26,6 +26,10 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+# 调度器统一时区：Cron 表达式按此解释。容器默认 UTC，若 CronTrigger 不显式指定时区，
+# APScheduler 会用 UTC（调度器的 timezone 参数不会覆盖已带 UTC 时区的 trigger），导致 cron 错 8 小时。
+SCHED_TIMEZONE = "Asia/Shanghai"
+
 
 # =============================================================================
 # 数据模型
@@ -82,7 +86,7 @@ class SchedulerService:
     def __init__(self) -> None:
         """初始化调度器。"""
         self._scheduler = AsyncIOScheduler(
-            timezone="Asia/Shanghai",
+            timezone=SCHED_TIMEZONE,
             job_defaults={
                 "coalesce": True,        # 合并错过的执行
                 "max_instances": 1,      # 同一任务最多 1 个实例并行
@@ -342,7 +346,7 @@ class SchedulerService:
         Raises:
             ValueError: Cron 表达式无效。
         """
-        trigger = CronTrigger.from_crontab(config.schedule_cron)
+        trigger = CronTrigger.from_crontab(config.schedule_cron, timezone=SCHED_TIMEZONE)
 
         self._scheduler.add_job(
             func=self._execute_monitor,
