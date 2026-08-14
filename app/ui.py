@@ -233,6 +233,19 @@ UI_HTML = r"""<!DOCTYPE html>
     <h2 style="display:flex;align-items:center;justify-content:space-between">&#128196; 历史报告
       <button type="button" class="btn btn-sm" id="btn-refresh-reports" style="background:var(--primary-light);color:var(--primary)">&#10227; 刷新</button>
     </h2>
+    <div class="form-row" style="margin:0 0 12px">
+      <div class="form-group" style="min-width:180px;max-width:260px">
+        <label>按竞品过滤</label>
+        <select id="report-filter-comp">
+          <option value="">全部竞品</option>
+        </select>
+      </div>
+      <div style="display:flex;align-items:flex-end;justify-content:flex-end;gap:8px;flex:1">
+        <button class="btn btn-sm" id="btn-prev-page" style="background:var(--primary-light);color:var(--primary)">&#8592; 上一页</button>
+        <span id="page-info" style="font-size:13px;color:var(--text-muted)">—</span>
+        <button class="btn btn-sm" id="btn-next-page" style="background:var(--primary-light);color:var(--primary)">下一页 &#8594;</button>
+      </div>
+    </div>
     <ul class="report-list" id="report-list"><li style="color:var(--text-muted)">加载中...</li></ul>
   </div>
 
@@ -240,13 +253,14 @@ UI_HTML = r"""<!DOCTYPE html>
     <h2>&#128193; 竞品档案</h2>
     <div class="form-row">
       <div class="form-group">
-        <label>选择竞品（查看其历史分析轨迹）</label>
+        <label>选择竞品（查看其历史分析轨迹与关键指标演变）</label>
         <select id="profile-comp">
           <option value="">— 选择竞品 —</option>
         </select>
       </div>
     </div>
     <div class="hint" id="profile-summary"></div>
+    <div id="profile-metrics"></div>
     <ul class="report-list" id="profile-list"><li style="color:var(--text-muted)">选择竞品后显示历史分析</li></ul>
   </div>
 
@@ -339,11 +353,17 @@ UI_HTML = r"""<!DOCTYPE html>
   }
 
   // ====== Load Reports ======
+  var reportPage = 1;
+  var reportFilter = '';
   function loadReports() {
-    apiFetch(API + '/api/v1/reports?page=1&page_size=20')
+    apiFetch(API + '/api/v1/reports?page=' + reportPage + '&page_size=20' + (reportFilter ? '&competitor=' + encodeURIComponent(reportFilter) : ''))
       .then(function(r) { return r.json(); })
       .then(function(d) {
         $('svc-total').textContent = d.total + ' 份';
+        var totalPages = Math.max(1, Math.ceil(d.total / d.page_size));
+        $('page-info').textContent = '第 ' + d.page + ' / ' + totalPages + ' 页';
+        $('btn-prev-page').disabled = d.page <= 1;
+        $('btn-next-page').disabled = d.page >= totalPages;
         if (!d.items || d.items.length === 0) {
           reportList.innerHTML = '<li style="color:var(--text-muted)">暂无报告，发起一次分析吧</li>';
           return;
@@ -381,6 +401,21 @@ UI_HTML = r"""<!DOCTYPE html>
       .catch(function() {
         reportList.innerHTML = '<li style="color:var(--red)">加载失败：若提示 401，请确认「API Key」已填写（通常自动填入）</li>';
       });
+  }
+
+  // ====== 报告竞品过滤下拉 ======
+  function loadReportFilterOptions() {
+    apiFetch(API + '/api/v1/competitors')
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        var names = d.competitors || [];
+        var select = $('report-filter-comp');
+        var current = select.value;
+        select.innerHTML = '<option value="">全部竞品</option>' +
+          names.map(function(n) { return '<option value="' + escapeHtml(n) + '">' + escapeHtml(n) + '</option>'; }).join('');
+        select.value = current;
+      })
+      .catch(function() {});
   }
 
   // ====== Parse competitors ======
@@ -888,12 +923,25 @@ UI_HTML = r"""<!DOCTYPE html>
   loadMonitors();
   loadTrajectoryCompetitors();
   loadProfileCompetitors();
+  loadReportFilterOptions();
   setInterval(checkHealth, 30000);
   setInterval(loadRunningTasks, 5000);  // 恢复/跟踪进行中任务
   setInterval(loadReports, 60000);      // 定时刷新历史报告列表
   $('btn-refresh-reports').addEventListener('click', function() {
     loadReports();
     toast('报告列表已刷新', 'success');
+  });
+  // 分页与竞品过滤
+  $('btn-prev-page').addEventListener('click', function() {
+    if (reportPage > 1) { reportPage--; loadReports(); }
+  });
+  $('btn-next-page').addEventListener('click', function() {
+    reportPage++; loadReports();
+  });
+  $('report-filter-comp').addEventListener('change', function() {
+    reportFilter = this.value;
+    reportPage = 1;
+    loadReports();
   });
   $('btn-clear-failed').addEventListener('click', clearFailedTasks);
 
@@ -1192,28 +1240,77 @@ UI_HTML = r"""<!DOCTYPE html>
   function loadProfile(name) {
     var list = $('profile-list');
     var summary = $('profile-summary');
-    if (!name) { list.innerHTML = '<li style="color:var(--text-muted)">选择竞品后显示历史分析</li>'; summary.textContent = ''; return; }
+    var metricsEl = $('profile-metrics');
+    if (!name) {
+      list.innerHTML = '<li style="color:var(--text-muted)">选择竞品后显示历史分析</li>';
+      summary.textContent = '';
+      metricsEl.innerHTML = '';
+      return;
+    }
     summary.textContent = '加载中...';
     list.innerHTML = '';
-    apiFetch(API + '/api/v1/reports?competitor=' + encodeURIComponent(name) + '&page_size=20')
+    metricsEl.innerHTML = '';
+    apiFetch(API + '/api/v1/reports?competitor=' + encodeURIComponent(name) + '&page_size=10')
       .then(function(r) { return r.json(); })
       .then(function(d) {
         var items = d.items || [];
-        summary.textContent = '该竞品共 ' + d.total + ' 份历史分析';
-        if (items.length === 0) { list.innerHTML = '<li style="color:var(--text-muted)">暂无该竞品的分析记录</li>'; return; }
-        // 逐份拉详情，提取关键指标
-        list.innerHTML = items.map(function(r) {
-          return '<li class="report-item" data-id="' + r.id + '">' +
-            '<span class="title">' + escapeHtml(r.title) + '</span>' +
-            '<span class="time" style="cursor:default">' + escapeHtml(fmtTime(r.created_at)) + '</span>' +
-          '</li>';
-        }).join('');
-        // 点击查看报告
-        list.querySelectorAll('.report-item').forEach(function(li) {
-          li.addEventListener('click', function() { viewReport(this.dataset.id); });
+        summary.textContent = '该竞品共 ' + d.total + ' 份历史分析（展示最近 ' + items.length + ' 份）';
+        if (items.length === 0) {
+          list.innerHTML = '<li style="color:var(--text-muted)">暂无该竞品的分析记录</li>';
+          return;
+        }
+        // 并行拉详情，提取关键指标（价格带、口碑正面率），聚合为演变表
+        Promise.all(items.map(function(r) {
+          return apiFetch(API + '/api/v1/reports/' + r.id).then(function(x) { return x.json(); });
+        })).then(function(details) {
+          metricsEl.innerHTML = buildProfileMetrics(details, items, name);
+          // 渲染报告列表
+          list.innerHTML = items.map(function(r) {
+            return '<li class="report-item" data-id="' + r.id + '">' +
+              '<span class="title">' + escapeHtml(r.title) + '</span>' +
+              '<span class="time" style="cursor:default">' + escapeHtml(fmtTime(r.created_at)) + '</span>' +
+            '</li>';
+          }).join('');
+          // 点击查看报告
+          list.querySelectorAll('.report-item').forEach(function(li) {
+            li.addEventListener('click', function() { viewReport(this.dataset.id); });
+          });
         });
       })
-      .catch(function() { list.innerHTML = '<li style="color:var(--red)">加载失败</li>'; summary.textContent = ''; });
+      .catch(function() { list.innerHTML = '<li style="color:var(--red)">加载失败</li>'; summary.textContent = ''; metricsEl.innerHTML = ''; });
+  }
+
+  // 从每份报告的结构化数据中提取该竞品的关键指标，渲染为演变表
+  function buildProfileMetrics(details, items, name) {
+    var rows = '';
+    for (var i = 0; i < items.length; i++) {
+      var pricing = '—', sentiment = '—';
+      var sd = details[i].structured_data || {};
+      (sd.pricing_analysis || []).forEach(function(p) {
+        if (p.competitor_name === name) {
+          var prices = (p.plans || []).map(function(pl) { return pl.price; }).filter(Boolean);
+          pricing = prices.length ? prices.join(' / ') : (p.summary || '—');
+        }
+      });
+      (sd.sentiment_analysis || []).forEach(function(s) {
+        if (s.competitor_name === name) {
+          var pos = s.positive_pct;
+          if (typeof pos === 'number') { sentiment = '正面 ' + Math.round(pos) + '%'; }
+        }
+      });
+      rows += '<tr>' +
+        '<td style="padding:8px 10px;border:1px solid var(--border)">' + escapeHtml(fmtTime(items[i].created_at)) + '</td>' +
+        '<td style="padding:8px 10px;border:1px solid var(--border)">' + escapeHtml(pricing) + '</td>' +
+        '<td style="padding:8px 10px;border:1px solid var(--border)">' + escapeHtml(sentiment) + '</td>' +
+      '</tr>';
+    }
+    return '<h3 style="font-size:15px;margin:12px 0 8px">📈 关键指标演变（价格带 / 口碑）</h3>' +
+      '<div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;font-size:13px">' +
+      '<thead><tr style="background:#f1f5f9">' +
+      '<th style="padding:8px 10px;border:1px solid var(--border);text-align:left">分析时间</th>' +
+      '<th style="padding:8px 10px;border:1px solid var(--border);text-align:left">价格带</th>' +
+      '<th style="padding:8px 10px;border:1px solid var(--border);text-align:left">口碑正面率</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
   }
 
   console.log('CompetitorRadar UI ready');

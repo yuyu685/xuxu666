@@ -35,34 +35,51 @@ MAX_IMAGE_SIZE = 10 * 1024 * 1024  # 10MB
 
 
 async def _download_image(url: str, dest: Path) -> bool:
-    """流式下载单张图片到本地（带大小上限），失败不抛出。"""
-    try:
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-            async with client.stream("GET", url) as resp:
-                if resp.status_code != 200:
-                    logger.warning("Image download failed (%s): HTTP %s", url, resp.status_code)
-                    return False
-                # 先看 Content-Length，超限直接跳过
-                content_length = resp.headers.get("content-length")
-                if content_length and int(content_length) > MAX_IMAGE_SIZE:
-                    logger.warning("Image too large (%s bytes), skipped: %s", content_length, url)
-                    return False
-                # 流式读取，累计超限即中止
-                chunks: list[bytes] = []
-                total = 0
-                async for chunk in resp.aiter_bytes():
-                    total += len(chunk)
-                    if total > MAX_IMAGE_SIZE:
-                        logger.warning("Image exceeded %d bytes, skipped: %s", MAX_IMAGE_SIZE, url)
+    """流式下载单张图片到本地（带大小上限），失败不抛出。
+
+    SSL 证书校验失败时降级为跳过校验重试一次（部分站点证书配置异常，
+    如 CDN 主机名不匹配），保证报告图片能正常本地化。
+    """
+    import ssl
+
+    for verify in (True, False):
+        try:
+            async with httpx.AsyncClient(timeout=20.0, follow_redirects=True, verify=verify) as client:
+                async with client.stream("GET", url) as resp:
+                    if resp.status_code != 200:
+                        logger.warning("Image download failed (%s): HTTP %s", url, resp.status_code)
                         return False
-                    chunks.append(chunk)
-                data = b"".join(chunks)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(data)
-                return True
-    except Exception as exc:
-        logger.warning("Image download failed (%s): %s", url, exc)
-        return False
+                    # 先看 Content-Length，超限直接跳过
+                    content_length = resp.headers.get("content-length")
+                    if content_length and int(content_length) > MAX_IMAGE_SIZE:
+                        logger.warning("Image too large (%s bytes), skipped: %s", content_length, url)
+                        return False
+                    # 流式读取，累计超限即中止
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in resp.aiter_bytes():
+                        total += len(chunk)
+                        if total > MAX_IMAGE_SIZE:
+                            logger.warning("Image exceeded %d bytes, skipped: %s", MAX_IMAGE_SIZE, url)
+                            return False
+                        chunks.append(chunk)
+                    data = b"".join(chunks)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(data)
+                    return True
+        except ssl.SSLError as exc:
+            if verify:
+                logger.warning(
+                    "Image SSL verify failed (%s), retrying without verify: %s",
+                    url, exc,
+                )
+                continue
+            logger.warning("Image download failed even without SSL verify (%s): %s", url, exc)
+            return False
+        except Exception as exc:
+            logger.warning("Image download failed (%s): %s", url, exc)
+            return False
+    return False
 
 
 async def localize_report_images(markdown: str, report_id: str) -> str:

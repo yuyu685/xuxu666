@@ -65,28 +65,46 @@ def _get_dim_value(data: dict[str, Any], keys: list[str]) -> Any:
 
 
 def _pricing_richness(pricing: Any) -> tuple[int, str]:
-    """定价维度：有套餐且有价格值 = 满；只有套餐无价格 = 部分。"""
+    """定价维度：≥2 个带价格的套餐 = 满；仅 1 个带价格 = 部分（样本少）；只有套餐无价格 = 部分。"""
     if not isinstance(pricing, list) or not pricing:
         return 0, "无定价数据"
     plans_with_price = [p for p in pricing if isinstance(p, dict) and p.get("price")]
-    if plans_with_price:
+    if len(plans_with_price) >= 2:
         return _DIMENSION_FULL["pricing"], ""
+    if len(plans_with_price) == 1:
+        return _DIMENSION_PARTIAL["pricing"], "定价样本少（仅 1 个价格点）"
     return _DIMENSION_PARTIAL["pricing"], "有套餐但缺价格"
 
 
+# 口碑样本量阈值：评论数 ≥20 或评论文本条目 ≥3 才视为足够样本（避免小样本被当满分）
+_MIN_REVIEW_COUNT = 20
+_MIN_SAMPLE_TEXTS = 3
+
+
 def _sentiment_richness(sentiment: Any) -> tuple[int, str]:
-    """口碑维度：有评分/评论数且有文本 = 满；只有数字无文本 = 部分。"""
+    """口碑维度：有评分/评论数且有文本，且样本量足够 = 满；样本少或缺文本 = 部分。"""
     if not isinstance(sentiment, dict) or not sentiment:
         return 0, "无口碑数据"
     has_number = sentiment.get("avg_rating") is not None or sentiment.get("review_count")
-    has_text = any(
-        sentiment.get(k)
-        for k in ("top_praise", "top_complaints", "sample_reviews", "reviews", "key_pain_points")
+    text_fields = ("top_praise", "top_complaints", "sample_reviews", "reviews", "key_pain_points")
+    text_items = [sentiment.get(k) for k in text_fields]
+    has_text = any(text_items)
+    # 样本量评估：review_count 足够，或文本条目总数达到阈值
+    review_count = sentiment.get("review_count") or 0
+    text_total = 0
+    for t in text_items:
+        if isinstance(t, list):
+            text_total += len(t)
+        elif isinstance(t, str) and t.strip():
+            text_total += 1
+    enough_sample = (
+        (isinstance(review_count, (int, float)) and review_count >= _MIN_REVIEW_COUNT)
+        or text_total >= _MIN_SAMPLE_TEXTS
     )
-    if has_number and has_text:
+    if has_number and has_text and enough_sample:
         return _DIMENSION_FULL["user_sentiment"], ""
     if has_number or has_text:
-        return _DIMENSION_PARTIAL["user_sentiment"], "口碑数据较浅（缺评分或评论）"
+        return _DIMENSION_PARTIAL["user_sentiment"], "口碑数据较浅（样本少或缺评分/评论）"
     return _DIMENSION_PARTIAL["user_sentiment"], "口碑数据较浅"
 
 
@@ -101,12 +119,17 @@ def _company_richness(company: Any) -> tuple[int, str]:
 
 
 def _news_richness(news: Any) -> tuple[int, str]:
-    """新闻维度：≥1 条带摘要/日期 = 满；只有标题 = 部分。"""
+    """新闻维度：≥2 条带摘要/日期 = 满；仅 1 条 = 部分（信息少）；只有标题 = 部分。"""
     if not isinstance(news, list) or not news:
         return 0, "无新闻数据"
-    for item in news:
-        if isinstance(item, dict) and (item.get("summary") or item.get("date") or item.get("content")):
-            return _DIMENSION_FULL["latest_news"], ""
+    rich = [
+        n for n in news
+        if isinstance(n, dict) and (n.get("summary") or n.get("date") or n.get("content"))
+    ]
+    if len(rich) >= 2:
+        return _DIMENSION_FULL["latest_news"], ""
+    if len(rich) == 1:
+        return _DIMENSION_PARTIAL["latest_news"], "新闻信息较浅（仅 1 条）"
     return _DIMENSION_PARTIAL["latest_news"], "新闻仅标题"
 
 
@@ -202,7 +225,8 @@ def format_quality_note(quality: dict[str, Any]) -> str:
     for name, comp in quality["competitors"].items():
         score = comp["score"]
         if score >= 80:
-            status = "完整"
+            # 高分但有缺失维度时不标"完整"，避免与报告正文的"数据不足"表述矛盾
+            status = "基本完整" if comp["missing"] else "完整"
         elif score >= 60:
             status = "基本完整"
         else:

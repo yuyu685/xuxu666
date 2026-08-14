@@ -18,13 +18,19 @@ def _full_data():
         "products": [
             {"name": "Notion", "key_features": ["Docs", "Wikis", "Projects"]}
         ],
-        "pricing": [{"plan": "Plus", "price": "$10"}],
+        "pricing": [
+            {"plan": "Plus", "price": "$10"},
+            {"plan": "Business", "price": "$20"},
+        ],
         "user_sentiment": {
             "avg_rating": 4.5,
             "review_count": 5000,
             "top_praise": ["Flexible", "Beautiful UI"],
         },
-        "latest_news": [{"title": "Notion launches AI", "date": "2024-06"}],
+        "latest_news": [
+            {"title": "Notion launches AI", "date": "2024-06"},
+            {"title": "Notion raises Series C", "date": "2024-07"},
+        ],
     }
 
 
@@ -95,6 +101,37 @@ class TestRichnessScoring:
         # 100 - 10 + 5 = 95
         assert result["score"] == 95
 
+    def test_pricing_single_price_is_partial(self):
+        """仅 1 个价格点 → 定价只给部分分（样本少，无法判断价格带）。"""
+        data = _full_data()
+        data["pricing"] = [{"plan": "Premium", "price": "$3999"}]
+        result = assess_competitor_data(data)
+        assert "pricing" in result["partial"]
+        # 100 - 25(定价满分) + 12(定价部分) = 87
+        assert result["score"] == 87
+
+    def test_sentiment_small_sample_is_partial(self):
+        """口碑样本量过少（如仅 1 条评论）→ 只给部分分，避免小样本当满分。"""
+        data = _full_data()
+        data["user_sentiment"] = {
+            "avg_rating": 4.0,
+            "review_count": 3,
+            "top_praise": ["Ok"],
+        }
+        result = assess_competitor_data(data)
+        assert "user_sentiment" in result["partial"]
+        # 100 - 20 + 10 = 90
+        assert result["score"] == 90
+
+    def test_news_single_rich_item_is_partial(self):
+        """仅 1 条带摘要/日期的新闻 → 信息少，只给部分分。"""
+        data = _full_data()
+        data["latest_news"] = [{"title": "Notion launches AI", "date": "2024-06"}]
+        result = assess_competitor_data(data)
+        assert "latest_news" in result["partial"]
+        # 100 - 10 + 5 = 95
+        assert result["score"] == 95
+
 
 class TestAssessCollectionQuality:
     def test_collection_quality_summary(self):
@@ -118,3 +155,16 @@ class TestFormatQualityNote:
         assert "数据完整度" in note
         assert "Airtable" in note
         assert "数据不足" in note
+
+    def test_high_score_with_missing_not_labeled_full(self):
+        """高分但有缺失维度时不标'完整'（如缺口碑维度 80 分），避免与正文'数据不足'矛盾。"""
+        data = _full_data()
+        del data["user_sentiment"]  # 缺口碑 → 100 - 20 = 80
+        result = assess_competitor_data(data)
+        assert result["score"] == 80
+        quality = assess_collection_quality({"Notion": data})
+        note = format_quality_note(quality)
+        assert "基本完整" in note
+        # 80 分 + 缺失维度不能再标"完整"
+        assert "80%（完整" not in note
+        assert "缺失" in note
