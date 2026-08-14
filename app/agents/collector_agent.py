@@ -192,7 +192,7 @@ class CollectorAgent:
         try:
             result = await agent.ainvoke(
                 {"messages": [("user", task_message)]},
-                config={"recursion_limit": 25},
+                config={"recursion_limit": 40},
             )
 
             # 提取最后一条 AI 消息的内容
@@ -216,11 +216,19 @@ class CollectorAgent:
 
         except Exception as exc:
             logger.error("Agent execution failed for %s: %s", name, exc)
+            # 递归上限耗尽 = 数据源反复失败空耗，转成可诊断提示（非代码 bug）
+            if "Recursion limit" in str(exc) or "recursion_limit" in str(exc):
+                friendly = (
+                    "采集失败：目标网站可能为 JS 渲染/反爬，且抓取数据源（Firecrawl/Tavily）"
+                    "额度用尽或超限，Agent 反复重试后达上限。建议后续补充可用的抓取数据源。"
+                )
+            else:
+                friendly = str(exc)
             return {
                 "competitor_name": name,
                 "url": url,
                 "collected_at": datetime.now(timezone.utc).isoformat(),
-                "error": str(exc),
+                "error": friendly,
                 "data_sources": [],
             }
 
