@@ -205,6 +205,9 @@ class CollectorAgent:
 
             # 尝试解析 JSON 输出
             parsed = self._parse_collection_output(last_ai_message, competitor)
+            # 强制用用户填写的竞品名：Agent 可能改写成"罗技（Logitech）"等全称，
+            # 导致报告标题与用户输入不一致，且分析缓存键（按用户输入的名字）对不上
+            parsed["competitor_name"] = name
             parsed["data_sources"] = self._extract_urls_from_messages(messages)
 
             # 确保有产品图片：如果 LLM 没采集到，自动抓取截图
