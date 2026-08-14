@@ -54,6 +54,22 @@ def _build_image_markdown(product_images: dict[str, list[str]]) -> str:
     return "\n".join(lines)
 
 
+def _insert_image_section(content: str, image_md: str) -> str:
+    """将「竞品产品图」章节插入正文开头(首个二级标题前),避免出现在封面(#标题)之前。
+
+    Args:
+        content: LLM/模板生成的报告 Markdown。
+        image_md: 由 _build_image_markdown 生成的图片章节。
+
+    Returns:
+        str: 插入后的 Markdown。
+    """
+    m = re.search(r"\n## ", content)
+    if m:
+        return content[: m.start()] + "\n\n" + image_md + content[m.start():]
+    return content + "\n\n" + image_md
+
+
 class ReportAgent:
     """报告生成 Agent。
 
@@ -168,7 +184,7 @@ class ReportAgent:
         # 兜底：移除 LLM 偶尔照抄模板的说明行/占位符（主要靠 prompt 约束）
         content = self._strip_template_leak(content)
         if image_md:
-            content = image_md + "\n\n" + content
+            content = _insert_image_section(content, image_md)
         return content
 
     @staticmethod
@@ -226,7 +242,7 @@ class ReportAgent:
             generation_time=analysis_date,
         )
         if image_md:
-            content = image_md + "\n\n" + content
+            content = _insert_image_section(content, image_md)
         return content
 
     async def export_pdf(self, markdown_content: str, filename: str | None = None) -> str:

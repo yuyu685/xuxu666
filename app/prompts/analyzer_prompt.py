@@ -147,6 +147,7 @@ ANALYZER_TASK_TEMPLATE = """请基于以下采集数据，对竞品进行全面�
 3. action_items 按优先级严格降序排列，priority 1 是最重要最紧急的
 4. sentiment_analysis 中的百分比之和应为 100
 5. 请确保输出的 JSON 能被 Python json.loads() 解析，不要在 JSON 中使用尾随逗号
+6. 对比对象**仅限本次请求中的竞品**（即采集数据中明确出现的竞品）。行业背景、知识库中提到的其他品牌（如小米、大金等）只能作为背景参考，**严禁**写入 feature_comparison.competitors、pricing_analysis、sentiment_analysis、swot_analysis 等任何对比对象字段
 
 现在开始分析。
 """

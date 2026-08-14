@@ -53,7 +53,7 @@ UI_HTML = r"""<!DOCTYPE html>
   .report-item .time { font-size: 13px; color: var(--text-muted); }
   .report-detail { display: none; }
   .report-detail.active { display: block; }
-  .report-detail.active ~ .card { display: none; }
+  body.viewing-report .card:not(.report-detail) { display: none !important; }
   .report-md { background: #fff; padding: 40px 48px; border: 1px solid var(--border); border-radius: var(--radius); max-height: 70vh; overflow-y: auto; margin-top: 12px; font-size: 15px; line-height: 1.8; color: #334155; }
   .report-md h1 { font-size: 26px; border-bottom: 3px solid var(--primary); padding-bottom: 16px; margin: 0 0 24px; color: var(--text); }
   .report-md h2 { font-size: 19px; margin: 36px 0 14px; padding-bottom: 8px; border-bottom: 1px solid var(--border); color: var(--text); scroll-margin-top: 20px; }
@@ -773,11 +773,12 @@ UI_HTML = r"""<!DOCTYPE html>
 
   // ====== View Report ======
   function viewReport(reportId) {
-    formCard.style.display = 'none';
-    reportsCard.style.display = 'none';
+    // 进入报告详情视图:其余卡片由 CSS body.viewing-report 统一隐藏,滚动到报告顶部
+    document.body.classList.add('viewing-report');
     reportDetail.classList.add('active');
     reportContent.innerHTML = '<p>加载中...</p>';
     currentReportId = reportId;
+    reportDetail.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
     apiFetch(API + '/api/v1/reports/' + reportId)
       .then(function(r) { return r.json(); })
@@ -801,9 +802,8 @@ UI_HTML = r"""<!DOCTYPE html>
   }
 
   function closeReport() {
+    document.body.classList.remove('viewing-report');
     reportDetail.classList.remove('active');
-    formCard.style.display = '';
-    reportsCard.style.display = '';
   }
 
   function deleteReport(reportId) {
