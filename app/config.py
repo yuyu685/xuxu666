@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     app_debug: bool = True
     app_secret_key: str = "change-me-to-a-random-secret-key-min-32-chars"
     app_log_level: str = "INFO"
+    # CORS 允许的来源（逗号分隔）。默认 "*" 仅限本地开发；
+    # 生产环境应配置为具体域名，如 "https://app.example.com"
+    cors_origins: str = "*"
 
     # -----------------------------------------------------------------------
     # PostgreSQL（复用 Dify 实例）

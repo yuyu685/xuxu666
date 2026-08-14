@@ -21,7 +21,7 @@ config = context.config
 # 从环境变量覆盖 sqlalchemy.url
 database_url_sync = os.getenv(
     "DATABASE_URL_SYNC",
-    "postgresql+psycopg2://postgres:difyai123456@db_postgres:5432/competitor_radar",
+    "postgresql+psycopg2://postgres:CHANGE_ME@db_postgres:5432/competitor_radar",
 )
 config.set_main_option("sqlalchemy.url", database_url_sync)
 
@@ -33,7 +33,7 @@ if config.config_file_name is not None:
 # 导入所有模型 — Alembic 通过 Base.metadata 自动检测表结构变化
 # ---------------------------------------------------------------------------
 from app.database import Base
-from app.models import Competitor, AnalysisTask, Report  # noqa: F401
+from app.models import Competitor, AnalysisTask, Report, MonitorAlert, MonitorJob  # noqa: F401
 
 target_metadata = Base.metadata
 

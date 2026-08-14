@@ -83,7 +83,7 @@ class TestWebFetchFallback:
 
     @pytest.mark.asyncio
     async def test_all_sources_unavailable_returns_error(self, monkeypatch):
-        """Firecrawl 禁用 + Tavily 空 + 本地直抓也失败 → 返回明确错误。"""
+        """Firecrawl 禁用 + Tavily 空 + 本地直抓 + playwright 全失败 → 返回明确错误。"""
         monkeypatch.setattr("app.config.settings.firecrawl_enabled", False)
         fake_tavily = MagicMock()
         fake_tavily.extract.return_value = {"results": []}
@@ -91,6 +91,7 @@ class TestWebFetchFallback:
         with (
             patch("tavily.TavilyClient", return_value=fake_tavily),
             patch("httpx.get", side_effect=Exception("network error")),
+            patch("playwright.async_api.async_playwright", side_effect=Exception("browser unavailable")),
         ):
             tool = create_web_fetch_tool()
             result = await tool.ainvoke({"url": "https://example.com"})

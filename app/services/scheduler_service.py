@@ -137,28 +137,50 @@ class SchedulerService:
     # -----------------------------------------------------------------------
 
     def _start_sync_listener(self) -> None:
-        """持锁实例订阅监控变更广播，收到后从 DB 全量对齐调度器。"""
+        """持锁实例订阅监控变更广播，收到后从 DB 全量对齐调度器。
+
+        断线时指数退避重连，避免跨实例同步永久失效。
+        """
         if not settings.scheduler_lock_enabled or self._loop is None:
             return
 
         def _listen() -> None:
-            client = self._redis_client()
-            pubsub = client.pubsub()
-            pubsub.subscribe(self._SYNC_CHANNEL)
-            try:
-                for msg in pubsub.listen():
-                    if msg.get("type") != "message" or not self._lock_acquired:
-                        continue
-                    try:
-                        future = asyncio.run_coroutine_threadsafe(
-                            self._reconcile_monitors_from_db(), self._loop
-                        )
-                        future.result(timeout=30)
-                    except Exception as exc:
-                        logger.warning("Monitor sync reconcile failed: %s", exc)
-            finally:
-                pubsub.close()
-                client.close()
+            backoff = 2.0
+            while self._lock_acquired:
+                client = None
+                pubsub = None
+                try:
+                    client = self._redis_client()
+                    pubsub = client.pubsub()
+                    pubsub.subscribe(self._SYNC_CHANNEL)
+                    backoff = 2.0  # 连接成功，重置退避
+                    for msg in pubsub.listen():
+                        if msg.get("type") != "message" or not self._lock_acquired:
+                            continue
+                        try:
+                            future = asyncio.run_coroutine_threadsafe(
+                                self._reconcile_monitors_from_db(), self._loop
+                            )
+                            future.result(timeout=30)
+                        except Exception as exc:
+                            logger.warning("Monitor sync reconcile failed: %s", exc)
+                except Exception as exc:
+                    logger.warning(
+                        "Monitor sync listener disconnected: %s, reconnecting in %.0fs", exc, backoff
+                    )
+                    time.sleep(backoff)
+                    backoff = min(backoff * 2, 60.0)  # 指数退避，上限 60s
+                finally:
+                    if pubsub is not None:
+                        try:
+                            pubsub.close()
+                        except Exception:
+                            pass
+                    if client is not None:
+                        try:
+                            client.close()
+                        except Exception:
+                            pass
 
         self._listener_thread = threading.Thread(target=_listen, name="monitor-sync-listener", daemon=True)
         self._listener_thread.start()
@@ -288,7 +310,16 @@ class SchedulerService:
                 try:
                     client = self._redis_client()
                     try:
-                        client.expire(self._LOCK_KEY, self._LOCK_TTL)
+                        # Lua 原子续期：仅当锁值仍属于本实例时才续期。
+                        # 若进程假死导致锁被抢占，本实例的续期线程不能替新持有者续命（避免双主）。
+                        client.eval(
+                            "if redis.call('get', KEYS[1]) == ARGV[1] then "
+                            "return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end",
+                            1,
+                            self._LOCK_KEY,
+                            self._instance_id,
+                            self._LOCK_TTL,
+                        )
                     finally:
                         client.close()
                 except Exception as exc:

@@ -121,10 +121,13 @@ app = FastAPI(
 # 中间件
 # ---------------------------------------------------------------------------
 
+# CORS：allow_credentials 与通配符 "*" 互斥（浏览器会拒绝该组合），
+# 通配符仅限本地开发；生产环境在 .env 配置具体域名白名单
+_cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()] or ["*"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # 开发环境允许所有来源，生产环境应限制
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=_cors_origins != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -156,7 +159,12 @@ async def api_key_middleware(request, call_next):
 
     api_key = request.headers.get("X-API-Key", "")
     session_key = request.cookies.get("cr_session", "")
-    if api_key != settings.api_auth_key and session_key != settings.api_auth_key:
+    # 恒定时间比较，避免时序攻击逐字节猜解 Key
+    import hmac
+
+    key_ok = hmac.compare_digest(api_key, settings.api_auth_key)
+    session_ok = hmac.compare_digest(session_key, settings.api_auth_key)
+    if not key_ok and not session_ok:
         return JSONResponse(
             status_code=401,
             content={"detail": "无效的 API Key，请在 X-API-Key 请求头中提供正确的 Key"},
