@@ -105,10 +105,13 @@ class AnalyzerAgent:
         """
         logger.info("Starting analysis, focus=%s, competitors=%d", focus, len(collected_data))
 
-        # 第 0 步：检索行业背景知识
+        # 第 0 步：检索行业背景知识 + 历史分析（供增量对比）
         industry_context = await self._retrieve_industry_context(
             focus=focus,
             competitor_names=list(collected_data.keys()),
+        )
+        previous_analysis = await self._retrieve_previous_analysis(
+            list(collected_data.keys())
         )
 
         # 构建分析任务
@@ -117,6 +120,16 @@ class AnalyzerAgent:
             collected_data=json.dumps(collected_data, ensure_ascii=False, indent=2),
             industry_context=industry_context,
         )
+
+        # R3.2：把历史分析注入到任务前，让 LLM 与上次对比、突出增量变化
+        if previous_analysis:
+            task_message = (
+                "## 📋 历史分析（与本次对比，突出增量变化）\n"
+                "以下是这些竞品**上一次**分析的关键数据。请在本次分析中与之对比，"
+                "在 overview 和 feature_comparison 中明确指出：新增/变化的功能、价格调整、"
+                "口碑变化等增量信息；如无明显变化，注明'与上次基本一致'。\n\n"
+                f"{previous_analysis}\n\n---\n\n" + task_message
+            )
 
         agent = self._build_agent()
         config = {"configurable": {"thread_id": thread_id or "default"}}
@@ -273,3 +286,51 @@ class AnalyzerAgent:
         except Exception as exc:
             logger.warning("Failed to retrieve industry context: %s", exc)
             return f"（知识库检索暂时不可用: {exc}）"
+
+    async def _retrieve_previous_analysis(self, competitor_names: list[str]) -> str:
+        """检索这些竞品最近一次的历史分析（R3.2 增量对比用）。
+
+        Args:
+            competitor_names: 竞品名称列表。
+
+        Returns:
+            str: 历史分析要点 JSON 字符串；无历史或失败返回空串。
+        """
+        try:
+            import json
+
+            from app.database import async_session_factory
+            from app.models.report import Report
+            from sqlalchemy import desc, select
+
+            async with async_session_factory() as session:
+                result = await session.execute(
+                    select(Report).order_by(desc(Report.created_at)).limit(30)
+                )
+                reports = result.scalars().all()
+
+            previous: list[dict] = []
+            matched: set[str] = set()
+            for r in reports:  # 从新到旧，每个竞品取最近一份
+                sd = r.structured_data or {}
+                names = [p.get("competitor_name") for p in (sd.get("pricing_analysis") or [])]
+                for comp in competitor_names:
+                    if comp in names and comp not in matched:
+                        matched.add(comp)
+                        pricing = sd.get("pricing_analysis") or []
+                        first_plans = pricing[0].get("plans") if pricing else []
+                        previous.append({
+                            "competitor": comp,
+                            "report_date": str(r.created_at)[:10],
+                            "pricing_plans": [
+                                {"plan": p.get("name"), "price": p.get("price")}
+                                for p in first_plans
+                            ][:5],
+                            "feature_count": len(sd.get("feature_comparison") or []),
+                            "overview": (sd.get("overview") or "")[:200],
+                        })
+
+            return json.dumps(previous, ensure_ascii=False) if previous else ""
+        except Exception as exc:
+            logger.warning("Failed to retrieve previous analysis: %s", exc)
+            return ""

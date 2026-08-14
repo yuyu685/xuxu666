@@ -234,6 +234,20 @@ UI_HTML = r"""<!DOCTYPE html>
     <ul class="report-list" id="report-list"><li style="color:var(--text-muted)">加载中...</li></ul>
   </div>
 
+  <div class="card" id="profile-card">
+    <h2>&#128193; 竞品档案</h2>
+    <div class="form-row">
+      <div class="form-group">
+        <label>选择竞品（查看其历史分析轨迹）</label>
+        <select id="profile-comp">
+          <option value="">— 选择竞品 —</option>
+        </select>
+      </div>
+    </div>
+    <div class="hint" id="profile-summary"></div>
+    <ul class="report-list" id="profile-list"><li style="color:var(--text-muted)">选择竞品后显示历史分析</li></ul>
+  </div>
+
   <div class="report-detail" id="report-detail">
     <div style="display:flex;gap:8px;margin-bottom:12px;align-items:center">
       <button class="btn btn-sm btn-primary" id="btn-back">&#8592; 返回列表</button>
@@ -852,6 +866,7 @@ UI_HTML = r"""<!DOCTYPE html>
   });
   $('btn-add-comp').addEventListener('click', function() { addCompetitorRow('', ''); });
   $('trajectory-comp').addEventListener('change', function() { loadTrajectory(this.value); });
+  $('profile-comp').addEventListener('change', function() { loadProfile(this.value); });
   addCompetitorRow('', '');
   addCompetitorRow('', '');
   checkHealth();
@@ -861,6 +876,7 @@ UI_HTML = r"""<!DOCTYPE html>
   loadFailedTasks();
   loadMonitors();
   loadTrajectoryCompetitors();
+  loadProfileCompetitors();
   setInterval(checkHealth, 30000);
   setInterval(loadRunningTasks, 5000);  // 恢复/跟踪进行中任务
   setInterval(loadReports, 60000);      // 定时刷新历史报告列表
@@ -1121,6 +1137,49 @@ UI_HTML = r"""<!DOCTYPE html>
         list.innerHTML = html;
       })
       .catch(function() { list.innerHTML = '<li style="color:var(--red)">加载失败</li>'; });
+  }
+
+  // ====== 竞品档案（R3.1） ======
+  function loadProfileCompetitors() {
+    apiFetch(API + '/api/v1/competitors')
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        var names = d.competitors || [];
+        var select = $('profile-comp');
+        var current = select.value;
+        select.innerHTML = '<option value="">— 选择竞品 —</option>' +
+          names.map(function(n) { return '<option value="' + escapeHtml(n) + '">' + escapeHtml(n) + '</option>'; }).join('');
+        select.value = current;
+        if (current) { loadProfile(current); }
+      })
+      .catch(function() {});
+  }
+
+  function loadProfile(name) {
+    var list = $('profile-list');
+    var summary = $('profile-summary');
+    if (!name) { list.innerHTML = '<li style="color:var(--text-muted)">选择竞品后显示历史分析</li>'; summary.textContent = ''; return; }
+    summary.textContent = '加载中...';
+    list.innerHTML = '';
+    apiFetch(API + '/api/v1/reports?competitor=' + encodeURIComponent(name) + '&page_size=20')
+      .then(function(r) { return r.json(); })
+      .then(function(d) {
+        var items = d.items || [];
+        summary.textContent = '该竞品共 ' + d.total + ' 份历史分析';
+        if (items.length === 0) { list.innerHTML = '<li style="color:var(--text-muted)">暂无该竞品的分析记录</li>'; return; }
+        // 逐份拉详情，提取关键指标
+        list.innerHTML = items.map(function(r) {
+          return '<li class="report-item" data-id="' + r.id + '">' +
+            '<span class="title">' + escapeHtml(r.title) + '</span>' +
+            '<span class="time" style="cursor:default">' + escapeHtml(fmtTime(r.created_at)) + '</span>' +
+          '</li>';
+        }).join('');
+        // 点击查看报告
+        list.querySelectorAll('.report-item').forEach(function(li) {
+          li.addEventListener('click', function() { viewReport(this.dataset.id); });
+        });
+      })
+      .catch(function() { list.innerHTML = '<li style="color:var(--red)">加载失败</li>'; summary.textContent = ''; });
   }
 
   console.log('CompetitorRadar UI ready');

@@ -41,11 +41,12 @@ class TestAnalysisExecution:
 
         with patch("app.agents.analyzer_agent.create_react_agent", return_value=mock_agent):
             with patch.object(AnalyzerAgent, "_retrieve_industry_context", new_callable=AsyncMock, return_value="(Mock 行业背景知识)"):
-                agent = AnalyzerAgent(llm=mock_llm)
-                result = await agent.analyze(
-                    collected_data=sample_collected_data,
-                    focus="产品功能与定价对比",
-                )
+                with patch.object(AnalyzerAgent, "_retrieve_previous_analysis", new_callable=AsyncMock, return_value=""):
+                    agent = AnalyzerAgent(llm=mock_llm)
+                    result = await agent.analyze(
+                        collected_data=sample_collected_data,
+                        focus="产品功能与定价对比",
+                    )
 
         assert isinstance(result, AnalysisResult)
         assert result.overview != ""
@@ -70,12 +71,13 @@ class TestAnalysisExecution:
 
         with patch("app.agents.analyzer_agent.create_react_agent", return_value=mock_agent):
             with patch.object(AnalyzerAgent, "_retrieve_industry_context", new_callable=AsyncMock, return_value=""):
-                agent = AnalyzerAgent(llm=mock_llm)
-                with pytest.raises(AnalysisError):
-                    await agent.analyze(
-                        collected_data={"Test": {}},
-                        focus="测试",
-                    )
+                with patch.object(AnalyzerAgent, "_retrieve_previous_analysis", new_callable=AsyncMock, return_value=""):
+                    agent = AnalyzerAgent(llm=mock_llm)
+                    with pytest.raises(AnalysisError):
+                        await agent.analyze(
+                            collected_data={"Test": {}},
+                            focus="测试",
+                        )
 
         # 3 次重试全部失败
         assert mock_agent.ainvoke.await_count == 3
@@ -98,11 +100,12 @@ class TestAnalysisExecution:
 
         with patch("app.agents.analyzer_agent.create_react_agent", return_value=mock_agent):
             with patch.object(AnalyzerAgent, "_retrieve_industry_context", new_callable=AsyncMock, return_value=""):
-                agent = AnalyzerAgent(llm=mock_llm)
-                result = await agent.analyze(
-                    collected_data={"Test": {}},
-                    focus="测试",
-                )
+                with patch.object(AnalyzerAgent, "_retrieve_previous_analysis", new_callable=AsyncMock, return_value=""):
+                    agent = AnalyzerAgent(llm=mock_llm)
+                    result = await agent.analyze(
+                        collected_data={"Test": {}},
+                        focus="测试",
+                    )
 
         assert isinstance(result, AnalysisResult)
         assert result.overview != ""
@@ -179,6 +182,80 @@ class TestIndustryContextRetrieval:
         assert context.count("行业内容A") == 1    # 去重生效
         assert "弱相关内容" not in context          # 低分结果被阈值过滤
         assert "历史档案内容" in context            # 竞品档案反哺生效
+
+
+class TestPreviousAnalysisRetrieval:
+    """R3.2 历史分析检索（增量对比）。"""
+
+    def _fake_report(self, competitor, date="2026-08-01", pricing_price="$10"):
+        from datetime import datetime
+
+        from app.models.report import Report
+
+        return Report(
+            id=None,
+            title=f"{competitor} 报告",
+            content="",
+            created_at=datetime.fromisoformat(date),
+            structured_data={
+                "pricing_analysis": [
+                    {"competitor_name": competitor, "plans": [{"name": "Plus", "price": pricing_price}]}
+                ],
+                "feature_comparison": [{"feature": "AI"}, {"feature": "协作"}],
+                "overview": "历史分析总览",
+            },
+        )
+
+    @pytest.mark.asyncio
+    async def test_retrieves_latest_analysis_per_competitor(self):
+        """每个竞品取最近一份历史分析，提取定价/功能/概述。"""
+        from app.database import async_session_factory
+
+        fake_reports = [
+            self._fake_report("Notion", date="2026-08-10"),
+            self._fake_report("Notion", date="2026-08-01", pricing_price="$8"),
+            self._fake_report("Airtable", date="2026-08-05"),
+        ]
+        fake_session = MagicMock()
+        fake_session.__aenter__ = AsyncMock(return_value=fake_session)
+        fake_session.__aexit__ = AsyncMock(return_value=False)
+        result_mock = MagicMock()
+        result_mock.scalars.return_value.all.return_value = fake_reports
+        fake_session.execute = AsyncMock(return_value=result_mock)
+        fake_factory = MagicMock(return_value=fake_session)
+
+        with patch("app.database.async_session_factory", fake_factory):
+            agent = AnalyzerAgent(llm=MagicMock())
+            text = await agent._retrieve_previous_analysis(["Notion"])
+
+        import json
+
+        data = json.loads(text)
+        # Notion 只取最近一份（08-10）
+        assert len(data) == 1
+        assert data[0]["competitor"] == "Notion"
+        assert data[0]["report_date"] == "2026-08-10"
+        assert data[0]["pricing_plans"][0]["price"] == "$10"
+        assert data[0]["feature_count"] == 2
+
+    @pytest.mark.asyncio
+    async def test_returns_empty_when_no_history(self):
+        """无历史分析时返回空串。"""
+        from app.database import async_session_factory
+
+        fake_session = MagicMock()
+        fake_session.__aenter__ = AsyncMock(return_value=fake_session)
+        fake_session.__aexit__ = AsyncMock(return_value=False)
+        result_mock = MagicMock()
+        result_mock.scalars.return_value.all.return_value = []
+        fake_session.execute = AsyncMock(return_value=result_mock)
+        fake_factory = MagicMock(return_value=fake_session)
+
+        with patch("app.database.async_session_factory", fake_factory):
+            agent = AnalyzerAgent(llm=MagicMock())
+            text = await agent._retrieve_previous_analysis(["Unknown"])
+
+        assert text == ""
 
 
 class TestFollowUp:

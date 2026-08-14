@@ -29,20 +29,38 @@ router = APIRouter()
 async def list_reports(
     page: int = Query(default=1, ge=1, description="页码"),
     page_size: int = Query(default=20, ge=1, le=100, description="每页条数"),
+    competitor: str | None = Query(default=None, description="按竞品名过滤（R3.1 竞品档案）"),
     db: AsyncSession = Depends(get_db),
 ) -> ReportListResponse:
-    """获取历史报告列表（按生成时间倒序）。
+    """获取历史报告列表（按生成时间倒序，可选按竞品过滤）。
 
     Args:
         page: 页码，从 1 开始。
         page_size: 每页条数，默认 20。
+        competitor: 可选，只返回包含该竞品的报告。
         db: 数据库会话。
 
     Returns:
         ReportListResponse: {items, total, page, page_size}
     """
+    from sqlalchemy import String, cast, or_
+    from sqlalchemy.dialects.postgresql import JSONB
+
+    # 基础过滤条件
+    filters = []
+    if competitor:
+        comp_like = f'%"{competitor}"%'
+        filters.append(
+            or_(
+                cast(Report.structured_data, String).ilike(comp_like),
+                Report.title.ilike(f"%{competitor}%"),
+            )
+        )
+
     # 查询总数
     count_stmt = select(func.count(Report.id))
+    if filters:
+        count_stmt = count_stmt.where(*filters)
     total_result = await db.execute(count_stmt)
     total = total_result.scalar() or 0
 
@@ -54,6 +72,8 @@ async def list_reports(
         .offset(offset)
         .limit(page_size)
     )
+    if filters:
+        stmt = stmt.where(*filters)
     result = await db.execute(stmt)
     reports = result.scalars().all()
 
@@ -72,6 +92,31 @@ async def list_reports(
         page=page,
         page_size=page_size,
     )
+
+
+@router.get("/competitors")
+async def list_competitors(
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """列出所有被分析过的竞品名（R3.1 竞品档案下拉用）。
+
+    Returns:
+        dict: {"competitors": [...], "count": N}
+    """
+    from sqlalchemy import text
+
+    stmt = text(
+        """
+        SELECT DISTINCT
+            jsonb_array_elements(structured_data->'pricing_analysis')->>'competitor_name' AS name
+        FROM reports
+        WHERE structured_data ? 'pricing_analysis'
+        ORDER BY name
+        """
+    )
+    result = await db.execute(stmt)
+    names = [row[0] for row in result.all() if row[0]]
+    return {"competitors": names, "count": len(names)}
 
 
 @router.get("/reports/{report_id}", response_model=ReportDetailResponse)
