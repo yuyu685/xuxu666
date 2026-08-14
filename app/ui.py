@@ -477,6 +477,15 @@ UI_HTML = r"""<!DOCTYPE html>
       return r.json();
     })
     .then(function(d) {
+      // R4.1 缓存命中：直接显示已有报告
+      if (d.status === 'cached' && d.report_id) {
+        progressBar.classList.remove('active');
+        btnStart.disabled = false;
+        toast('已是最新分析（复用缓存）', 'success');
+        viewReport(d.report_id);
+        loadReports();
+        return;
+      }
       console.log('Task created:', d.task_id);
       toast('分析任务已启动', 'success');
       pollProgress(d.task_id);

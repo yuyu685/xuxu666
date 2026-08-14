@@ -41,6 +41,24 @@ async def trigger_analysis(
     Returns:
         AnalyzeResponse: {task_id, status}。
     """
+    # R4.1 结果缓存：相同竞品集合在缓存期内重复触发时复用已有报告
+    from app.services.analysis_cache import find_cached_report
+
+    cached = await find_cached_report(
+        [c.model_dump() for c in body.competitors], body.focus
+    )
+    if cached:
+        logger.info(
+            "Analysis cache hit for competitors=%s, reusing report=%s",
+            [c["name"] for c in body.competitors],
+            cached["report_id"],
+        )
+        return AnalyzeResponse(
+            task_id=cached["task_id"] or cached["report_id"],
+            status="cached",
+            report_id=cached["report_id"],
+        )
+
     # 创建任务记录
     task = AnalysisTask(
         id=uuid4(),

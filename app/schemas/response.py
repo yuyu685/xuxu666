@@ -21,6 +21,10 @@ class AnalyzeResponse(BaseModel):
 
     task_id: str = Field(..., description="分析任务 ID (UUID)")
     status: str = Field(default="pending", description="任务初始状态")
+    report_id: str | None = Field(
+        default=None,
+        description="R4.1 缓存命中时，直接指向已有报告",
+    )
 
 
 class TaskStatusResponse(BaseModel):
